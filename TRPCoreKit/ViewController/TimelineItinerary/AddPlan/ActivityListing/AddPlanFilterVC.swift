@@ -281,7 +281,7 @@ public class AddPlanFilterVC: TRPBaseUIViewController, DynamicHeightPresentable 
             if intValue == 0 {
                 return AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.filterFree)
             }
-            return "\(intValue)€"
+            return TRPCurrencyHelper.priceFilterLabel(intValue)
         }
 
         durationSlider.minimumValue = durationMinValue

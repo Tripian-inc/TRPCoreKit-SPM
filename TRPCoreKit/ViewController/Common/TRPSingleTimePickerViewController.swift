@@ -18,7 +18,36 @@ class TRPSingleTimePickerViewController: TRPBaseUIViewController, DynamicHeightP
     // MARK: - DynamicHeightPresentable
     var preferredContentHeight: CGFloat {
         // Header (56) + separator (0.5) + content padding (24) + picker (200) + button padding (16) + button (52) + bottom (16)
-        return 56 + 0.5 + 24 + 200 + 16 + 52 + 16  // ~364.5
+        return 56 + 0.5 + 24 + 200 + 16 + 52 + 16 + hintExtraHeight + validationExtraHeight
+    }
+
+    private static let hintTopSpacing: CGFloat = 16
+    private static let hintToPickerSpacing: CGFloat = 8
+    private static let pickerTopSpacing: CGFloat = 24
+    private static let validationTopSpacing: CGFloat = 8
+
+    private var labelFittingWidth: CGFloat {
+        let width = isViewLoaded && view.bounds.width > 0 ? view.bounds.width : UIScreen.main.bounds.width
+        return width - 32
+    }
+
+    private var hintExtraHeight: CGFloat {
+        guard hint != nil else { return 0 }
+        let stackHeight = hintStackView.systemLayoutSizeFitting(
+            CGSize(width: labelFittingWidth, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        ).height
+        return Self.hintTopSpacing + ceil(stackHeight) + Self.hintToPickerSpacing - Self.pickerTopSpacing
+    }
+
+    /// Space reserved under the wheel for the end-after-start message, so showing it never resizes the sheet.
+    private var validationExtraHeight: CGFloat {
+        guard strictMinimum, minimumTime != nil else { return 0 }
+        let labelHeight = validationLabel.sizeThatFits(
+            CGSize(width: labelFittingWidth, height: .greatestFiniteMagnitude)
+        ).height
+        return Self.validationTopSpacing + ceil(labelHeight)
     }
 
     // MARK: - Properties
@@ -36,6 +65,8 @@ class TRPSingleTimePickerViewController: TRPBaseUIViewController, DynamicHeightP
     /// it before confirming. Default `false` preserves the original behaviour
     /// (minimum value is selectable like any other).
     private let strictMinimum: Bool
+    private let hint: TimePickerHint?
+    private let cityTimeZone: TimeZone?
 
     // MARK: - UI Components
     private let headerView: UIView = {
@@ -101,14 +132,49 @@ class TRPSingleTimePickerViewController: TRPBaseUIViewController, DynamicHeightP
         return button
     }()
 
+    private lazy var hintStackView: UIStackView = {
+        let lines = [hint?.localTimeText, hint?.pastTimesText].compactMap { $0 }
+        let stack = UIStackView(arrangedSubviews: lines.map(Self.makeHintLabel))
+        stack.axis = .vertical
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        return stack
+    }()
+
+    private lazy var validationLabel: UILabel = {
+        let label = UILabel()
+        label.font = FontSet.montserratMedium.font(12)
+        label.textColor = ColorSet.primary.uiColor
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.text = AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.endTimeBeforeStartWarning)
+        label.isHidden = true
+        label.translatesAutoresizingMaskIntoConstraints = false
+        return label
+    }()
+
+    private static func makeHintLabel(_ text: String) -> UILabel {
+        let label = UILabel()
+        label.font = FontSet.montserratRegular.font(12)
+        label.textColor = ColorSet.fgWeak.uiColor
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.text = text
+        return label
+    }
+
     // MARK: - Initialization
+    /// - Parameter hint: Optional explanatory lines under the title; omitted by default.
+    /// - Parameter cityTimeZone: Clock of the city being planned; drives the default time. The device timezone is used when nil.
     init(title: String,
          selectedDate: Date?,
          minimumTime: Date? = nil,
          maximumTime: Date? = nil,
          initialTime: Date? = nil,
          showBackButton: Bool = false,
-         strictMinimum: Bool = false) {
+         strictMinimum: Bool = false,
+         hint: TimePickerHint? = nil,
+         cityTimeZone: TimeZone? = nil) {
         self.pickerTitle = title
         self.selectedDate = selectedDate
         self.minimumTime = minimumTime
@@ -116,6 +182,8 @@ class TRPSingleTimePickerViewController: TRPBaseUIViewController, DynamicHeightP
         self.selectedTime = initialTime
         self.showBackButton = showBackButton
         self.strictMinimum = strictMinimum
+        self.hint = hint
+        self.cityTimeZone = cityTimeZone
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -156,7 +224,11 @@ class TRPSingleTimePickerViewController: TRPBaseUIViewController, DynamicHeightP
             headerView.addSubview(backButton)
         }
         view.addSubview(separatorView)
+        if hint != nil {
+            view.addSubview(hintStackView)
+        }
         view.addSubview(timePicker)
+        view.addSubview(validationLabel)
         view.addSubview(confirmButton)
 
         setupConstraints()
@@ -187,15 +259,31 @@ class TRPSingleTimePickerViewController: TRPBaseUIViewController, DynamicHeightP
             separatorView.heightAnchor.constraint(equalToConstant: 0.5),
 
             // Time picker
-            timePicker.topAnchor.constraint(equalTo: separatorView.bottomAnchor, constant: 24),
             timePicker.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             timePicker.heightAnchor.constraint(equalToConstant: 200),
+
+            validationLabel.topAnchor.constraint(equalTo: timePicker.bottomAnchor, constant: Self.validationTopSpacing),
+            validationLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            validationLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
 
             // Confirm button
             confirmButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             confirmButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
             confirmButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
         ]
+
+        if hint != nil {
+            constraints.append(contentsOf: [
+                hintStackView.topAnchor.constraint(equalTo: separatorView.bottomAnchor, constant: Self.hintTopSpacing),
+                hintStackView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+                hintStackView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+                timePicker.topAnchor.constraint(equalTo: hintStackView.bottomAnchor, constant: Self.hintToPickerSpacing),
+            ])
+        } else {
+            constraints.append(
+                timePicker.topAnchor.constraint(equalTo: separatorView.bottomAnchor, constant: Self.pickerTopSpacing)
+            )
+        }
 
         // Add back button constraints if needed
         if showBackButton {
@@ -274,36 +362,15 @@ class TRPSingleTimePickerViewController: TRPBaseUIViewController, DynamicHeightP
         }
     }
 
+    /// Suggested wheel position when no time was handed in, read on the city's clock (device clock when no city).
     private func getDefaultTime() -> Date {
-        let calendar = Calendar.current
-
-        // Today: current time + 30 minutes
-        if let selectedDate = selectedDate, calendar.isDateInToday(selectedDate) {
-            let defaultTime = Date().addingTimeInterval(30 * 60)
-
-            // Respect min/max bounds
-            if let minTime = minimumTime, defaultTime < minTime {
-                return minTime
-            }
-            if let maxTime = maximumTime, defaultTime > maxTime {
-                return maxTime
-            }
-            return defaultTime
-        }
-
-        // Future dates: 09:00 AM (or minimum time if later)
-        var components = calendar.dateComponents([.year, .month, .day], from: Date())
-        components.hour = 9
-        components.minute = 0
-        components.second = 0
-
-        let defaultTime = calendar.date(from: components) ?? Date()
-
-        if let minTime = minimumTime, defaultTime < minTime {
-            return minTime
-        }
-
-        return defaultTime
+        let minute = CityDayClock.defaultStartMinute(
+            on: selectedDate,
+            cityTimeZone: cityTimeZone ?? .current,
+            minimumMinute: minimumTime.map { CityDayClock.minute(of: $0) },
+            maximumMinute: maximumTime.map { CityDayClock.minute(of: $0) }
+        )
+        return CityDayClock.deviceLocalProxy(forMinute: minute)
     }
 
     // MARK: - Actions
@@ -337,6 +404,7 @@ class TRPSingleTimePickerViewController: TRPBaseUIViewController, DynamicHeightP
 
     // MARK: - UI Updates
     private func updateConfirmButtonState() {
+        validationLabel.isHidden = true
         guard let selectedTime = selectedTime else {
             confirmButton.setEnabled(false)
             return
@@ -354,7 +422,9 @@ class TRPSingleTimePickerViewController: TRPBaseUIViewController, DynamicHeightP
             let minComps = calendar.dateComponents([.hour, .minute], from: minTime)
             let selectedMinutes = (selectedComps.hour ?? 0) * 60 + (selectedComps.minute ?? 0)
             let minMinutes = (minComps.hour ?? 0) * 60 + (minComps.minute ?? 0)
-            confirmButton.setEnabled(selectedMinutes > minMinutes)
+            let isAfterMinimum = selectedMinutes > minMinutes
+            confirmButton.setEnabled(isAfterMinimum)
+            validationLabel.isHidden = isAfterMinimum
             return
         }
 

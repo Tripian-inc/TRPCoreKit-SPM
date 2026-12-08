@@ -32,7 +32,8 @@ class StayAddressViewModel {
     private var accommondation: TRPAccommodation?
     
     private var meetingPoint: String?
-    
+    private let placeSearch: TRPLodgingFirstPlaceSearch
+
     public var accommondationId: String? {
         return accommondation?.referanceId
     }
@@ -47,10 +48,12 @@ class StayAddressViewModel {
     }
     
     
-    init(boundarySW: TRPLocation?, boundaryNE: TRPLocation?, accommondation: TRPAccommodation? = nil, meetingPoint: String?) {
+    init(boundarySW: TRPLocation?, boundaryNE: TRPLocation?, cityCenter: TRPLocation? = nil, accommondation: TRPAccommodation? = nil, meetingPoint: String?, placeSearch: TRPLodgingFirstPlaceSearch = TRPLodgingFirstPlaceSearch()) {
         self.boundarySW = boundarySW
         self.boundaryNE = boundaryNE
+        self.cityCenter = cityCenter
         self.accommondation = accommondation
+        self.placeSearch = placeSearch
 //        self.cityCenter = calculateCenter()
         if let key = TRPApiKeyController.getKey(TRPApiKeys.trpGooglePlace) {
             googleApiKey = key
@@ -120,23 +123,20 @@ class StayAddressViewModel {
             return
         }
         self.delegate?.viewModel(showPreloader: true)
-        if let boundarySW = boundarySW, let boundaryNE = boundaryNE {
-            TRPRestKit().googleAutoComplete(key: apiKey,
-                                            text: searchText,
-                                            boundarySW: boundarySW,
-                                            //                                        centerForBoundary: cityCenter,
-                                            //                                        radiusForBoundary: radius)
-                                            boundaryNE: boundaryNE) { [weak self] (data, error) in
-                guard let strongSelf = self else {return}
-                strongSelf.delegate?.viewModel(showPreloader: false)
-                if let error = error {
-                    strongSelf.delegate?.viewModel(error: error)
-                    return
-                }
-                if let data = data as? [TRPGooglePlace] {
-                    strongSelf.data = data
-                    
-                }
+        let searchBox = TRPPlaceSearchArea.expandedBox(southWest: boundarySW,
+                                                       northEast: boundaryNE,
+                                                       center: cityCenter)
+        placeSearch.search(key: apiKey,
+                           text: searchText,
+                           southWest: searchBox?.southWest,
+                           northEast: searchBox?.northEast) { [weak self] result in
+            guard let strongSelf = self else { return }
+            strongSelf.delegate?.viewModel(showPreloader: false)
+            switch result {
+            case .success(let places):
+                strongSelf.data = places
+            case .failure(let error):
+                strongSelf.delegate?.viewModel(error: error)
             }
         }
     }

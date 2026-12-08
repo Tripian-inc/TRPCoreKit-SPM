@@ -58,11 +58,10 @@ extension Date {
         // or use capitalized(with: locale) if you want
     }
 
-    /// Localized "Weekday dd/MM" representation for user-facing strings — e.g.
-    /// "Wednesday 13/05" / "Miércoles 13/05". Uses the SDK's app language locale
-    /// (already wired through `toString`) and the device time zone.
+    /// Localized "Weekday dd/MM" label of a trip day — e.g. "Wednesday 13/05" / "Miércoles 13/05".
+    /// Uses the SDK's app language locale and reads the day in UTC, the trip-day base.
     func weekdayWithDayMonth() -> String {
-        return toStringWithoutTimeZone(format: "EEEE dd/MM").capitalized
+        return toString(format: "EEEE dd/MM").capitalized
     }
     
     //Bugunun gununu sayi olarak dondurur.
@@ -108,6 +107,18 @@ extension Date {
         return selfDay < refDay
     }
     
+    /// True when this trip day is before today on `city`'s clock; the device timezone stands in when `city` is nil
+    /// or has no usable timezone.
+    func isPastDay(in city: TRPCity?, now: Date = Date()) -> Bool {
+        return CityDayClock.isPastDay(self, cityTimeZone: city?.resolvedTimezone() ?? .current, now: now)
+    }
+
+    /// True when this trip day is today on `city`'s clock; the device timezone stands in when `city` is nil
+    /// or has no usable timezone.
+    func isToday(in city: TRPCity?, now: Date = Date()) -> Bool {
+        return CityDayClock.isToday(self, cityTimeZone: city?.resolvedTimezone() ?? .current, now: now)
+    }
+
     func isTodayLocal() -> Bool {
         return getDate() == Date().localDate().getDate()
     }

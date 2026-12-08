@@ -32,6 +32,7 @@ extension TRPTimelineItineraryVC {
                                                            defaultTravelers: viewModel.defaultTravelerCount())
 
         containerViewModel.planData.tripHash = viewModel.getTripHash()
+        containerViewModel.planData.writeGate = viewModel
 
         let containerVC = AddPlanContainerVC()
         containerVC.viewModel = containerViewModel
@@ -80,8 +81,10 @@ extension TRPTimelineItineraryVC: AddPlanContainerVCDelegate {
     public func addPlanContainerShouldShowActivityListing(_ viewController: AddPlanContainerVC, data: AddPlanData) {
         let activityListingViewModel = AddPlanActivityListingViewModel(
             planData: data,
-            activityIdsByDay: viewModel.plannedActivityIdsByDay()
+            activityIdsByDay: viewModel.plannedActivityIdsByDay(),
+            timeSlotsByDay: viewModel.plannedTimeSlotsByDay()
         )
+        activityListingViewModel.addedTimeSlots = viewModel.addPlanAddedTimeSlots
         let activityListingVC = AddPlanActivityListingVC()
         activityListingVC.viewModel = activityListingViewModel
 
@@ -99,6 +102,9 @@ extension TRPTimelineItineraryVC: AddPlanContainerVCDelegate {
     public func addPlanContainerShouldShowPOIListing(_ viewController: AddPlanContainerVC, data: AddPlanData, categoryType: POIListingCategoryType) {
         let poiListingViewModel = AddPlanPOIListingViewModel(planData: data, categoryType: categoryType)
         poiListingViewModel.poiIdsByDay = viewModel.plannedPoiIdsByDay()
+        poiListingViewModel.timeSlotsByDay = viewModel.plannedTimeSlotsByDay()
+        poiListingViewModel.addedTimeSlots = viewModel.addPlanAddedTimeSlots
+        poiListingViewModel.plannedCityForDay = { [weak self] day in self?.viewModel.plannedCity(on: day) }
         let poiListingVC = AddPlanPOIListingVC()
         poiListingVC.viewModel = poiListingViewModel
 
@@ -126,7 +132,7 @@ extension TRPTimelineItineraryVC: AddPlanContainerVCDelegate {
     internal func setPendingDayNavigation(selectedDay: Date?) {
         guard let selectedDay = selectedDay else { return }
         let availableDays = viewModel.getAvailableDates()
-        if let index = availableDays.firstIndex(where: { Calendar.current.isDate($0, inSameDayAs: selectedDay) }) {
+        if let index = availableDays.firstIndex(where: { CityDayClock.dayCalendar.isDate($0, inSameDayAs: selectedDay) }) {
             viewModel.pendingNavigationDayIndex = index
         }
     }
@@ -139,11 +145,8 @@ extension TRPTimelineItineraryVC: AddPlanContainerVCDelegate {
 
     /// Apply the new day directly (don't rely on `pendingNavigationDayIndex`): silent-refresh VMs fire `setCompleted` before this callback, so the observer already read a nil index.
     internal func refreshTimelineSilently(selectedDay: Date?) {
-        guard let selectedDay = selectedDay else { return }
-        let availableDays = viewModel.getAvailableDates()
-        guard let index = availableDays.firstIndex(where: {
-            Calendar.current.isDate($0, inSameDayAs: selectedDay)
-        }) else { return }
+        guard let selectedDay = selectedDay,
+              let index = viewModel.availableDayIndex(of: selectedDay) else { return }
         viewModel.selectDay(at: index)
         reload()
     }
@@ -164,15 +167,31 @@ extension TRPTimelineItineraryVC: TRPTimelineItineraryViewModelDelegate {
 
     public func timelineItineraryViewModel(didUpdateTimeline: Bool) {
         guard didUpdateTimeline else { return }
-        // Clear the per-day banner dismissal so a freshly introduced overlap re-surfaces the warning.
-        conflictWarningDismissedDayIndex = nil
+        reconcileConflictWarningDismissals()
         viewModel(hideLottie: .bottomSheet)
-        reload()
-
-        if opensAddPlanWhenReady {
-            opensAddPlanWhenReady = false
-            showAddPlanFlow()
+        guard isViewLoaded else {
+            hasTimelineUpdateBeforeViewLoaded = true
+            return
         }
+        reload()
+        guard !hasTimelineUpdateBeforeViewLoaded else { return }
+        openAddPlanIfRequested()
+    }
+
+    public func timelineItineraryViewModel(didSilentlyUpdateTimeline: Bool) {
+        guard didSilentlyUpdateTimeline else { return }
+        guard isViewLoaded else {
+            hasTimelineUpdateBeforeViewLoaded = true
+            return
+        }
+        reloadInPlace()
+    }
+
+    /// Opens the add plan sheet once when the host asked for it through `opensAddPlanWhenReady`.
+    internal func openAddPlanIfRequested() {
+        guard opensAddPlanWhenReady else { return }
+        opensAddPlanWhenReady = false
+        showAddPlanFlow()
     }
 
     public func timelineItineraryViewModel(noCitiesAvailable: Bool) {

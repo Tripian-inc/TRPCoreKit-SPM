@@ -107,7 +107,7 @@ public struct BookedActivityCellData: TimelineCellData {
         self.order = order
         self.title = item.title ?? ""
         self.imageUrl = item.imageUrl
-        self.timeRange = item.timeRangeString ?? ""
+        self.timeRange = Self.timeBadgeText(for: item)
         self.isReserved = item.isReservedActivity
         self.adultCount = item.adultCount
         self.childCount = item.childCount
@@ -121,6 +121,14 @@ public struct BookedActivityCellData: TimelineCellData {
         self.hasConflict = item.hasConflict
         self.showTimeOverlapText = item.showTimeOverlapText
         self.isAvailabilityExpired = item.isAvailabilityExpired
+    }
+
+    /// Time badge text: the localized flexible label while a booked activity's time is pending, otherwise its time range.
+    static func timeBadgeText(for item: TRPMergedTimelineItem) -> String {
+        if item.isBookedTimePending {
+            return TimelineLocalizationKeys.localized(TimelineLocalizationKeys.flexibleShort)
+        }
+        return item.timeRangeString ?? ""
     }
 }
 
@@ -236,7 +244,7 @@ public struct ManualPoiCellData: TimelineCellData {
             item.manualPoi?.hours,
             date: item.startDate,
             startTime: item.startDate.map(TRPDateHelper.formatTime),
-            endTime: item.endDate.map(TRPDateHelper.formatTime)
+            endTime: (item.endDate ?? item.startDate).map(TRPDateHelper.formatTime)
         ) == false
     }
 }

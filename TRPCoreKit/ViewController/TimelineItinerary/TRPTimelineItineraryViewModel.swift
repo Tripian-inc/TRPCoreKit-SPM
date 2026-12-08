@@ -19,10 +19,17 @@ public protocol TRPTimelineItineraryViewModelDelegate: ViewModelDelegate {
     func timelineItineraryViewModel(someCitiesUnavailable cityNames: [String])
     /// `textMode` controls what's rendered next to the animation: `.none`, `.single(text)`, or `.rotating([texts])`.
     func timelineItineraryViewModel(showLottieLoading: Bool, textMode: LottieLoadingTextMode)
+    /// The background sync changed the timeline; redraw in place without loaders, scrolling or camera moves.
+    func timelineItineraryViewModel(didSilentlyUpdateTimeline: Bool)
 }
 
 // MARK: - Default Implementations
 extension TRPTimelineItineraryViewModelDelegate {
+    /// Falls back to a regular update when the conformer has no in-place redraw.
+    public func timelineItineraryViewModel(didSilentlyUpdateTimeline: Bool) {
+        timelineItineraryViewModel(didUpdateTimeline: didSilentlyUpdateTimeline)
+    }
+
     /// Falls back to the standard preloader when the conformer has no Lottie-aware override.
     public func timelineItineraryViewModel(showLottieLoading: Bool, textMode: LottieLoadingTextMode) {
         viewModel(showPreloader: showLottieLoading)
@@ -64,10 +71,41 @@ public class TRPTimelineItineraryViewModel {
 
     public var selectedDayIndex: Int = 0
 
-    /// True when the selected day is strictly before today (calendar-day comparison).
+    /// True when the selected day is strictly before today on the clock of the city planned for it.
     public var isSelectedDayPast: Bool {
         guard selectedDayIndex >= 0, selectedDayIndex < allTripDates.count else { return false }
-        return allTripDates[selectedDayIndex].isPastDay()
+        let day = allTripDates[selectedDayIndex]
+        return day.isPastDay(in: plannedCity(on: day))
+    }
+
+    /// The city whose clock decides whether `day` is past or today: the first city mapped to `day`, else the first trip city.
+    func plannedCity(on day: Date) -> TRPCity? {
+        return TripDayCityResolver.plannedCity(on: day, destinationItems: destinationItems, cities: getCities())
+    }
+
+    /// Clock the past-start checks of time edits read; the real clock unless a test replaces it.
+    internal var currentDate: () -> Date = { Date() }
+
+    /// Trip day of a "yyyy-MM-dd HH:mm" server datetime: the matching trip day, else that day built from its year-month-day.
+    func tripDay(ofDateTime dateTime: String?) -> Date? {
+        let ymd = TRPDateHelper.extractDateOnly(from: dateTime)
+        return CityDayClock.tripDay(matchingYMD: ymd, in: getDayDates()) ?? CityDayClock.tripDay(fromYMD: ymd)
+    }
+
+    /// City whose clock times an item on `day`: `preferred` when its timezone is known, else the city planned
+    /// for `day`, else the first trip city. Only when all of them are missing does the caller fall back to the device zone.
+    func timeReferenceCity(preferred: TRPCity?, on day: Date?) -> TRPCity? {
+        if let preferred = preferred, preferred.resolvedTimezone() != nil {
+            return preferred
+        }
+        let fallback = day.flatMap { plannedCity(on: $0) } ?? getCities().first
+        return fallback ?? preferred
+    }
+
+    /// The trip city with `id`; nil when `id` is nil or unknown.
+    func tripCity(withId id: Int?) -> TRPCity? {
+        guard let id = id else { return nil }
+        return getCities().first { $0.id == id }
     }
 
     /// Pending day index to navigate to after segment creation/refresh.
@@ -77,6 +115,9 @@ public class TRPTimelineItineraryViewModel {
     internal var filteredFavoriteItems: [TRPSegmentFavoriteItem] = []
 
     internal var destinationItems: [TRPSegmentDestinationItem] = []
+
+    /// Slots added from AddPlan screens that the loaded timeline does not hold yet.
+    internal let addPlanAddedTimeSlots = AddPlanAddedTimeSlots()
 
     /// Prevents showing the empty state during loading.
     internal var hasLoadedData: Bool = false
@@ -115,8 +156,24 @@ public class TRPTimelineItineraryViewModel {
     /// Retained to prevent deallocation during async operations.
     internal var checkAllPlanUseCase: TRPTimelineCheckAllPlanUseCases?
 
-    /// Retained to prevent deallocation during async operations.
-    internal var activeRouteCalculators: [TRPRouteCalculator] = []
+    /// Holds user writes back while the post-load sync chain runs.
+    internal let syncGate = TimelineSyncGate()
+
+    /// Set when a sync step changed the server timeline; the chain then refetches once, silently, when it ends.
+    internal var hasUnrefreshedSyncChanges: Bool = false
+
+    /// Set when a server change was not refetched; the next gated write refetches silently before it runs.
+    internal var timelineStaleness = TimelineStaleness()
+
+    /// True while the sync chain broadcasts its own generation result, so this view model's observer skips the loud refresh.
+    internal var isBroadcastingOwnGeneration: Bool = false
+
+    /// Settles the current generation wait once; replaced (and settled with `false`) when a newer wait starts.
+    internal var pendingGenerationSettle: ((Bool) -> Void)?
+    internal var generationWaitToken: Int = 0
+
+    /// Mapbox route requests for the timeline route separators and map.
+    internal let routeRequester = TRPMapboxRouteRequester()
 
     /// Flat timeline (`TripianProvider.usesFlatTimeline`): the selected day's rows per city section.
     internal var flatSections: [TimelineFlatSection] = []
@@ -136,20 +193,28 @@ public class TRPTimelineItineraryViewModel {
 
     internal lazy var timelineRepository: TimelineRepository = TRPTimelineRepository()
 
+    /// Backing store of `TRPRemovedActivityExclusionStorage` for this timeline.
+    internal var removedActivityExclusionDefaults: UserDefaults = .standard
+
     /// Set via `init(tripHash:)`; consumed once by `loadInitialTimelineIfNeeded()`.
     internal var pendingInitialTripHash: String?
 
     /// Profile whose segments/favourites the create flow merges into the fetched timeline on first load.
     internal var pendingMergeProfile: TRPTimelineProfile?
 
+    /// Timeline of `pendingInitialTripHash` the caller already fetched; consumed by `loadInitialTimelineIfNeeded()` instead of a GET.
+    internal var pendingPrefetchedTimeline: TRPTimeline?
+
     // MARK: - Initialization
 
     /// Trip-hash-only init; timeline is fetched on first VC load with the Lottie loader shown by the VC.
-    public init(tripHash: String, mergeProfile: TRPTimelineProfile? = nil) {
+    /// A `prefetchedTimeline` of the same trip is shown on first load without fetching it again.
+    public init(tripHash: String, mergeProfile: TRPTimelineProfile? = nil, prefetchedTimeline: TRPTimeline? = nil) {
         print("🟣 [ViewModel Init] init(tripHash:) called")
         self.timeline = nil
         self.pendingInitialTripHash = tripHash
         self.pendingMergeProfile = mergeProfile
+        self.pendingPrefetchedTimeline = prefetchedTimeline
     }
 
     public init(timeline: TRPTimeline?) {
@@ -190,11 +255,7 @@ public class TRPTimelineItineraryViewModel {
 
         processTimelineData()
 
-        // `addMissingBookedActivities` runs once the DELETE cascade settles so new segments aren't inserted while indices shift.
-        reconcileSegmentsWithItinerary { [weak self] in
-            guard let self = self else { return }
-            self.syncBookedActivityTimesThenAddMissing(from: itineraryModel)
-        }
+        startSyncChain(itineraryModel: itineraryModel)
 
         resolveFavouriteItemCities { [weak self] in
             guard let self = self else { return }
@@ -205,8 +266,9 @@ public class TRPTimelineItineraryViewModel {
         }
     }
 
-    /// Creates or fetches the timeline from the itinerary model.
-    public init(itineraryModel: TRPItineraryWithActivities, tripHash: String? = nil) {
+    /// Creates or fetches the timeline from the itinerary model. A `prefetchedTimeline` of `tripHash` is applied
+    /// without fetching it again.
+    public init(itineraryModel: TRPItineraryWithActivities, tripHash: String? = nil, prefetchedTimeline: TRPTimeline? = nil) {
         print("🟢 [ViewModel Init] init(itineraryModel:tripHash:) called with tripHash: \(tripHash ?? "nil")")
         self.destinationItems = itineraryModel.destinationItems
 
@@ -254,19 +316,13 @@ public class TRPTimelineItineraryViewModel {
                         self.delegate?.timelineItineraryViewModel(someCitiesUnavailable: unavailableCityNames)
                     }
 
-                    if let tripHash = tripHash {
-                        self.fetchTimeline(tripHash: tripHash, itineraryModel: filteredItinerary)
-                    } else {
-                        self.createTimelineInternal(from: filteredItinerary)
-                    }
+                    self.loadTimeline(tripHash: tripHash, prefetchedTimeline: prefetchedTimeline,
+                                      itineraryModel: filteredItinerary)
                     return
                 }
 
-                if let tripHash = tripHash {
-                    self.fetchTimeline(tripHash: tripHash, itineraryModel: resolvedItinerary)
-                } else {
-                    self.createTimelineInternal(from: resolvedItinerary)
-                }
+                self.loadTimeline(tripHash: tripHash, prefetchedTimeline: prefetchedTimeline,
+                                  itineraryModel: resolvedItinerary)
             }
         }
     }
@@ -332,19 +388,10 @@ public class TRPTimelineItineraryViewModel {
 
         var days: [String] = []
 
-        let appLanguage = TRPClient.getLanguage()
-        let dayFormatter = DateFormatter()
-        dayFormatter.locale = Locale(identifier: appLanguage)
-        dayFormatter.dateFormat = "EEEE"
-
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "dd/MM"
-
+        let locale = Locale(identifier: TRPClient.getLanguage())
         for dayIndex in 0..<numberOfDays {
             if let currentDate = boundaries.startDate.addDay(dayIndex) {
-                let dayName = dayFormatter.string(from: currentDate).capitalized
-                let dateString = dateFormatter.string(from: currentDate)
-                days.append("\(dayName) \(dateString)")
+                days.append(CityDayClock.dayLabel(currentDate, locale: locale))
             }
         }
 
@@ -475,7 +522,7 @@ public class TRPTimelineItineraryViewModel {
         guard !hasObservedRefreshState else { return }
         hasObservedRefreshState = true
         TRPTimelineRefreshState.shared.status.addObserver(self, getDefaultValues: false) { [weak self] status in
-            guard let self = self, case .completed = status else { return }
+            guard let self = self, case .completed = status, !self.isBroadcastingOwnGeneration else { return }
             DispatchQueue.main.async {
                 if let dayIndex = self.pendingNavigationDayIndex {
                     self.selectedDayIndex = dayIndex

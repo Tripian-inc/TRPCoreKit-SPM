@@ -69,6 +69,7 @@ public class AddPlanPOISelectionViewModel {
     private var boundarySW: TRPLocation?
     private var boundaryNE: TRPLocation?
     private(set) var searchResults: [TRPGooglePlace] = []
+    private let placeSearch = TRPLodgingFirstPlaceSearch()
 
     // MARK: - Initialization
     public init(cityName: String?,
@@ -201,24 +202,22 @@ public class AddPlanPOISelectionViewModel {
     private func performSearch(text: String, apiKey: String) {
         delegate?.searchLoadingStateDidChange(true)
 
-        TRPRestKit().googleAutoComplete(key: apiKey,
-                                        text: text,
-                                        boundarySW: boundarySW,
-                                        boundaryNE: boundaryNE) { [weak self] (data, error) in
+        let searchBox = TRPPlaceSearchArea.expandedBox(southWest: boundarySW,
+                                                       northEast: boundaryNE,
+                                                       center: cityCoordinate)
+        placeSearch.search(key: apiKey,
+                           text: text,
+                           southWest: searchBox?.southWest,
+                           northEast: searchBox?.northEast) { [weak self] result in
             guard let self = self else { return }
+            self.delegate?.searchLoadingStateDidChange(false)
 
-            DispatchQueue.main.async {
-                self.delegate?.searchLoadingStateDidChange(false)
-
-                if let error = error {
-                    self.delegate?.searchDidFail(error: error)
-                    return
-                }
-
-                if let places = data as? [TRPGooglePlace] {
-                    self.searchResults = places
-                    self.delegate?.searchResultsDidUpdate()
-                }
+            switch result {
+            case .success(let places):
+                self.searchResults = places
+                self.delegate?.searchResultsDidUpdate()
+            case .failure(let error):
+                self.delegate?.searchDidFail(error: error)
             }
         }
     }
@@ -253,6 +252,10 @@ public class AddPlanPOISelectionViewModel {
     }
 
     public func clearSearchResults() {
+        if placeSearch.isSearching {
+            placeSearch.cancel()
+            delegate?.searchLoadingStateDidChange(false)
+        }
         searchResults = []
         delegate?.searchResultsDidUpdate()
     }

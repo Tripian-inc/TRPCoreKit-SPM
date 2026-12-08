@@ -35,7 +35,8 @@ public protocol EditTimelineStepUseCase {
     
     func executeEditStep(id: Int, poiId: String, completion: ((Result<TRPTimelineStep, Error>) -> Void)?)
     
-    func executeEditStepHour(id: Int, startTime: String, endTime: String, completion: ((Result<TRPTimelineStep, Error>) -> Void)?)
+    /// Edits a step's hours ("HH:mm"); a nil `endTime` sends the start alone.
+    func executeEditStepHour(id: Int, startTime: String, endTime: String?, completion: ((Result<TRPTimelineStep, Error>) -> Void)?)
 }
 
 public protocol ReOrderTimelineStepUseCase {

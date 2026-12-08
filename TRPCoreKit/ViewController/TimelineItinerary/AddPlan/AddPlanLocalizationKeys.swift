@@ -115,13 +115,33 @@ public struct AddPlanLocalizationKeys {
     public static let soldOutWarning = "addPlan.time.soldOutWarning"
 
     public static let endTimeBeforeStartWarning = "addPlan.time.endTimeBeforeStart"
+    public static let endTimeCleared = "addPlan.message.endTimeCleared"
+    /// The caller appends the city's GMT offset, e.g. " (GMT+3)".
+    public static let localTimeHint = "addPlan.time.localTimeHint"
+    public static let pastTimesUnavailable = "addPlan.time.pastTimesUnavailable"
+    public static let unavailableDaysInfo = "addPlan.activity.unavailableDaysInfo"
 
     // MARK: - Toast / Success Notifications
     /// Format: activity name as %1$@, day display string as %2$@.
     public static let activityAddedToast = "addPlan.toast.activityAdded"
+    public static let itemRemovedToast = "addPlan.toast.itemRemoved"
 
     // MARK: - Activity Listing
     public static let activityAlreadyAddedEveryDay = "addPlan.time.activityAlreadyAddedEveryDay"
+    public static let activityAlreadyAddedDay = "addPlan.activity.alreadyAddedDay"
+    public static let activityAlreadyAddedDayMoved = "addPlan.activity.alreadyAddedDayMoved"
+    public static let listingAdded = "addPlan.listing.added"
+
+    // MARK: - Schedule Conflict
+    /// Format: overlapping plan name as %1$@.
+    public static let conflictOverlapSingle = "addPlan.conflict.overlapSingle"
+    /// Format: number of overlapping plans as %1$@.
+    public static let conflictOverlapMultiple = "addPlan.conflict.overlapMultiple"
+    /// Format: travel minutes as %1$@, previous plan name as %2$@, free minutes as %3$@.
+    public static let conflictTravelFromPrevious = "addPlan.conflict.travelFromPrevious"
+    /// Format: travel minutes as %1$@, next plan name as %2$@, free minutes as %3$@.
+    public static let conflictTravelToNext = "addPlan.conflict.travelToNext"
+    public static let conflictAddAnyway = "addPlan.conflict.addAnyway"
 
     // MARK: - Saved Plans Screen
     public static let savedPlans = "addPlan.title.savedPlans"
@@ -145,7 +165,7 @@ public struct AddPlanLocalizationKeys {
     public static let errorNoDateSelected = "addPlan.error.noDateSelected"
     
     // MARK: - Default English Values
-    private static let defaultValues: [String: String] = [
+    static let defaultValues: [String: String] = [
         addPlan: "Add Plan",
         addActivity: "Add Activity",
         addToDay: "Add to Day",
@@ -233,9 +253,22 @@ public struct AddPlanLocalizationKeys {
         activityNotAvailableForTrip: "This activity is not available on the days of your trip.",
         showMoreTimeSlots: "More",
         soldOutWarning: "Your selected time is sold out. Choose a new time for accurate availability, or keep this as a placeholder.",
-        endTimeBeforeStartWarning: "Choose an end time within today",
+        endTimeBeforeStartWarning: "End time must be after the start time",
+        endTimeCleared: "End time was cleared because it must be after the start time. Please choose a new end time.",
+        localTimeHint: "Times are in the destination's local time",
+        pastTimesUnavailable: "Earlier times today have already passed and cannot be selected.",
+        unavailableDaysInfo: "Greyed-out days are either unavailable for this activity or already have it in your plan.",
         activityAddedToast: "%1$@ has been added to %2$@",
-        activityAlreadyAddedEveryDay: "This activity is already in your plan on every day of your trip."
+        itemRemovedToast: "Removed from your plan",
+        activityAlreadyAddedEveryDay: "This activity is already in your plan on every day of your trip.",
+        activityAlreadyAddedDay: "This activity is already in your plan on this day.",
+        activityAlreadyAddedDayMoved: "This activity is already in your plan on the day you were viewing. Another day has been selected.",
+        listingAdded: "Added",
+        conflictOverlapSingle: "This time overlaps with %1$@.",
+        conflictOverlapMultiple: "This time overlaps with %1$@ plans on this day.",
+        conflictTravelFromPrevious: "It takes about %1$@ min to get here from %2$@, but there are only %3$@ min between them.",
+        conflictTravelToNext: "It takes about %1$@ min to get to %2$@ from here, but there are only %3$@ min between them.",
+        conflictAddAnyway: "Add anyway"
     ]
     
     // MARK: - Helper Methods

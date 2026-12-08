@@ -13,16 +13,19 @@ import Foundation
 /// - the same rules drive smart-recommendation (`AddPlanTimeAndTravelersViewModel`)
 ///   and manual-POI (`TRPTimeRangeSelectionViewController`) without duplication,
 /// - the VCs stay focused on view wiring (no business logic),
-/// - the helpers are trivially unit-testable (only `Date()` / `Calendar.current`
-///   touch the system clock; everything else is plain arithmetic).
+/// - the helpers are trivially unit-testable (`now` is injectable; day identity and
+///   city clock come from `CityDayClock`).
 ///
 /// Contract with the picker — `TRPSingleTimePickerViewController.applyTimeRestrictions`
 /// extracts HH:mm from the Date we hand it and reattaches them to the
 /// **device-local** start-of-day. So the Date we return is a proxy: only its
-/// HH:mm matters. All conversions use `TRPCity.deviceLocalProxy(forCityHour:minute:)`
+/// HH:mm matters. All conversions use `CityDayClock.deviceLocalProxy(forMinute:)`
 /// to make sure the wall-clock the user sees in the picker reads the same as the
 /// city-local wall clock.
 public enum TimePickerBounds {
+
+    /// Lead time added to "now" for the earliest selectable start on the city's today.
+    static let minimumStartLeadSeconds: TimeInterval = 5 * 60
 
     /// Minimum selectable start time. When `selectedDay` is "today" in the
     /// city's timezone, the user must pick at least `now + 5 minutes` in that
@@ -30,17 +33,18 @@ public enum TimePickerBounds {
     /// Falls back to device timezone when `city` is nil or carries no usable
     /// IANA id — so existing single-city / unknown-tz flows behave unchanged.
     public static func minimumStartTime(selectedDay: Date?, city: TRPCity?) -> Date? {
+        return minimumStartTime(selectedDay: selectedDay, city: city, now: Date())
+    }
+
+    static func minimumStartTime(selectedDay: Date?, city: TRPCity?, now: Date) -> Date? {
         guard let selectedDay = selectedDay else { return nil }
+        let zone = cityTimeZone(of: city)
+        guard CityDayClock.isToday(selectedDay, cityTimeZone: zone, now: now) else { return nil }
 
-        let isToday = city?.isDateTodayInCityTimezone(selectedDay)
-            ?? Calendar.current.isDateInToday(selectedDay)
-        guard isToday else { return nil }
-
-        if let city = city {
-            let (h, m) = city.cityLocalTimeComponents(offsetSeconds: 5 * 60)
-            return city.deviceLocalProxy(forCityHour: h, minute: m)
-        }
-        return Date().addingTimeInterval(5 * 60)
+        let leadMinutes = Int(minimumStartLeadSeconds / 60)
+        let minute = min(CityDayClock.currentMinute(cityTimeZone: zone, now: now) + leadMinutes,
+                         CityDayClock.minutesPerDay - 1)
+        return CityDayClock.deviceLocalProxy(forMinute: minute, now: now)
     }
 
     /// Minimum selectable end time. The end-time picker is opened in
@@ -85,30 +89,68 @@ public enum TimePickerBounds {
     /// 13:00. For future days or the 23:xx edge case, returns `nil` so the
     /// picker keeps its own default (`getDefaultTime`).
     public static func defaultInitialTime(selectedDay: Date?, city: TRPCity?) -> Date? {
+        return defaultInitialTime(selectedDay: selectedDay, city: city, now: Date())
+    }
+
+    static func defaultInitialTime(selectedDay: Date?, city: TRPCity?, now: Date) -> Date? {
         guard let selectedDay = selectedDay else { return nil }
+        let zone = cityTimeZone(of: city)
+        guard CityDayClock.isToday(selectedDay, cityTimeZone: zone, now: now) else { return nil }
 
-        let isToday = city?.isDateTodayInCityTimezone(selectedDay)
-            ?? Calendar.current.isDateInToday(selectedDay)
-        guard isToday else { return nil }
+        let current = CityDayClock.currentMinute(cityTimeZone: zone, now: now)
+        let nextHour = (current + 59) / 60
+        guard nextHour < 24 else { return nil }
+        return CityDayClock.deviceLocalProxy(forMinute: nextHour * 60, now: now)
+    }
 
-        let (h, m): (Int, Int)
-        if let city = city {
-            (h, m) = city.cityLocalTimeComponents()
-        } else {
-            let cal = Calendar.current
-            let comps = cal.dateComponents([.hour, .minute], from: Date())
-            (h, m) = (comps.hour ?? 0, comps.minute ?? 0)
-        }
-        // Round up to the next hour. Already on the hour stays on the hour —
-        // that IS the next "tam saat" from the user's perspective.
-        let nextHour = (m > 0) ? h + 1 : h
-        guard nextHour < 24 else { return nil }   // 23:xx → let picker default
+    /// The city's timezone, or the device timezone when the city is nil or carries no usable IANA id.
+    static func cityTimeZone(of city: TRPCity?) -> TimeZone {
+        return city?.resolvedTimezone() ?? .current
+    }
 
-        if let city = city {
-            return city.deviceLocalProxy(forCityHour: nextHour, minute: 0)
-        }
-        let cal = Calendar.current
-        let today = cal.startOfDay(for: Date())
-        return cal.date(bySettingHour: nextHour, minute: 0, second: 0, of: today)
+    /// GMT offset of `timeZone` at `date`, daylight saving included, formatted as
+    /// " (GMT+3)", " (GMT-5)", " (GMT+5:30)", or " (GMT)" for a zero offset.
+    static func gmtOffsetSuffix(timeZone: TimeZone, at date: Date) -> String {
+        let seconds = timeZone.secondsFromGMT(for: date)
+        guard seconds != 0 else { return " (GMT)" }
+        let sign = seconds > 0 ? "+" : "-"
+        let totalMinutes = abs(seconds) / 60
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        let offset = minutes == 0 ? "\(hours)" : String(format: "%d:%02d", hours, minutes)
+        return " (GMT\(sign)\(offset))"
+    }
+}
+
+/// Explanatory lines shown under the time picker title.
+struct TimePickerHint: Equatable {
+    /// Destination-time notice with the city's GMT offset; `nil` when the city timezone is unknown.
+    let localTimeText: String?
+    /// Shown only when the earliest selectable time comes from the day being today.
+    let pastTimesText: String?
+
+    /// Builds the hint from already-localized texts. `day` is the instant the offset is read at.
+    static func make(timeZone: TimeZone?,
+                     day: Date,
+                     hasTodayMinimum: Bool,
+                     localTimeHint: String,
+                     pastTimesUnavailable: String) -> TimePickerHint? {
+        let localTimeText = timeZone.map { localTimeHint + TimePickerBounds.gmtOffsetSuffix(timeZone: $0, at: day) }
+        let pastTimesText = hasTodayMinimum ? pastTimesUnavailable : nil
+        guard localTimeText != nil || pastTimesText != nil else { return nil }
+        return TimePickerHint(localTimeText: localTimeText, pastTimesText: pastTimesText)
+    }
+
+    /// Hint for a picker planning `selectedDay` in `city`; the offset is read at noon of that day.
+    static func make(city: TRPCity?, selectedDay: Date?, hasTodayMinimum: Bool) -> TimePickerHint? {
+        let day = selectedDay ?? Date()
+        let noon = CityDayClock.dayCalendar.date(bySettingHour: 12, minute: 0, second: 0, of: day) ?? day
+        return make(
+            timeZone: city?.resolvedTimezone(),
+            day: noon,
+            hasTodayMinimum: hasTodayMinimum,
+            localTimeHint: AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.localTimeHint),
+            pastTimesUnavailable: AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.pastTimesUnavailable)
+        )
     }
 }

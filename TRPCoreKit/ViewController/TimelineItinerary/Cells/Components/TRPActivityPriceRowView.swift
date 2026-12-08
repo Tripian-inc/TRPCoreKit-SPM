@@ -16,7 +16,7 @@ import UIKit
 enum TRPActivityPriceFormat {
 
     static func isFree(_ value: Double?) -> Bool {
-        guard let value = value else { return true }
+        guard let value = value, value.isFinite else { return true }
         return value <= 0
     }
 
@@ -33,7 +33,7 @@ enum TRPActivityPriceFormat {
     }
 
     static func formattedPrice(_ value: Double, currency: String?) -> String {
-        return TRPCurrencyHelper.formatPrice(value, currency: currency ?? "EUR")
+        return TRPCurrencyHelper.formatPrice(value, currency: TRPCurrencyHelper.displayCurrency(currency, legacyDefault: "EUR"))
     }
 
     static var freeText: String {

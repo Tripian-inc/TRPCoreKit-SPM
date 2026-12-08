@@ -142,13 +142,15 @@ class TRPTimelineTimeBadgeView: UIView {
 
     // MARK: - Configuration
 
+    /// `timeText` is shown as given; callers decide point versus range through `TRPUnknownDurationRule`.
     /// `isAvailabilityExpired` overrides `hasConflict`: red palette + "Not available" suffix instead of yellow + "Time Overlap".
     /// `isOutsideOpeningHours` uses the yellow palette with a "Closed" suffix and yields to both of the above.
-    func configure(order: Int, startTime: String, endTime: String,
+    /// Status states use `primaryText` for contrast against their tinted background; the normal state uses `fg`.
+    func configure(order: Int, timeText: String,
                    hasConflict: Bool = false, showTimeOverlapText: Bool = false,
                    isAvailabilityExpired: Bool = false, isOutsideOpeningHours: Bool = false) {
         orderLabel.text = "\(order)"
-        timeLabel.text = endTime.isEmpty ? startTime : "\(startTime) - \(endTime)"
+        timeLabel.text = timeText
 
         let statusText: String?
         if isAvailabilityExpired {
@@ -166,13 +168,11 @@ class TRPTimelineTimeBadgeView: UIView {
         statusLabel.isHidden = !showStatus
         statusLabel.text = statusText
 
-        // Status states use primaryText for contrast against their tinted background; normal uses fg.
         let textColor: UIColor = showStatus ? ColorSet.primaryText.uiColor : ColorSet.fg.uiColor
         timeLabel.textColor = textColor
         dotLabel.textColor = textColor
         statusLabel.textColor = textColor
 
-        // Availability-expired (red) wins over conflict (yellow).
         if isAvailabilityExpired {
             orderLabel.backgroundColor = ColorSet.errorIcon.uiColor
             containerView.backgroundColor = ColorSet.errorBg.uiColor
@@ -188,5 +188,11 @@ class TRPTimelineTimeBadgeView: UIView {
             containerView.backgroundColor = .clear
             containerView.layer.borderColor = ColorSet.lineWeak.uiColor.cgColor
         }
+    }
+
+    /// Clears the order and time and restores the normal palette, for cell reuse.
+    func reset() {
+        configure(order: 0, timeText: "")
+        orderLabel.text = nil
     }
 }

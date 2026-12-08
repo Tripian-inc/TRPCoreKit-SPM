@@ -474,11 +474,9 @@ class TRPTimelineActivityCell: UITableViewCell {
             return
         }
 
-        let timeParts = content.timeRange.components(separatedBy: " - ")
         timeBadgeView.configure(
             order: content.order,
-            startTime: timeParts.first ?? "",
-            endTime: timeParts.count > 1 ? timeParts[1] : "",
+            timeText: content.timeRange,
             hasConflict: content.hasConflict,
             showTimeOverlapText: content.showTimeOverlapText,
             isAvailabilityExpired: content.isAvailabilityExpired

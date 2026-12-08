@@ -189,18 +189,18 @@ extension TRPTimelineItineraryVC {
         view.addSubview(mapFloatingButton)
         view.addSubview(addPlanFloatingButton)
 
-        addPlanButtonBottomConstraint = addPlanFloatingButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24)
+        addPlanButtonBottomConstraint = addPlanFloatingButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -FloatingButtonLayout.bottomMargin)
 
         // One map-button constraint each for list view, map view, and empty days.
-        mapFloatingButtonBottomToAddPlanConstraint = mapFloatingButton.bottomAnchor.constraint(equalTo: addPlanFloatingButton.topAnchor, constant: -16)
+        mapFloatingButtonBottomToAddPlanConstraint = mapFloatingButton.bottomAnchor.constraint(equalTo: addPlanFloatingButton.topAnchor, constant: -FloatingButtonLayout.spacing)
         mapFloatingButtonBottomToPreviewConstraint = mapFloatingButton.bottomAnchor.constraint(equalTo: poiPreviewContainerView.topAnchor, constant: -16)
         mapFloatingButtonBottomToSafeAreaConstraint = mapFloatingButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24)
 
         NSLayoutConstraint.activate([
-            mapFloatingButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
+            mapFloatingButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -FloatingButtonLayout.trailingMargin),
             mapFloatingButtonBottomToAddPlanConstraint!,
 
-            addPlanFloatingButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
+            addPlanFloatingButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -FloatingButtonLayout.trailingMargin),
             addPlanButtonBottomConstraint!
         ])
     }

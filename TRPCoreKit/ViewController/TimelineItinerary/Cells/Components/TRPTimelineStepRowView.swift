@@ -55,11 +55,10 @@ final class TRPTimelineStepRowView: UIView {
         timeBadgeView.translatesAutoresizingMaskIntoConstraints = false
 
         let isExpired = step.isAvailabilityExpired
-        if let startTime = step.getStartTime(), let endTime = step.getEndTime() {
+        if let timeText = TRPUnknownDurationRule.displayText(startDateTime: step.startDateTimes, endDateTime: step.endDateTimes) {
             timeBadgeView.configure(
                 order: order,
-                startTime: startTime,
-                endTime: endTime,
+                timeText: timeText,
                 hasConflict: step.hasConflict,
                 showTimeOverlapText: step.showTimeOverlapText,
                 isAvailabilityExpired: isExpired
@@ -203,7 +202,7 @@ final class TRPTimelineStepRowView: UIView {
             var durationText: String? = nil
             if let duration = bookingProduct?.duration {
                 durationText = duration
-            } else if let poiDuration = step.poi?.duration {
+            } else if let poiDuration = step.poi?.duration, poiDuration > 0 {
                 durationText = TimelineLocalizationKeys.formatDuration(minutes: poiDuration)
             }
 
@@ -248,7 +247,7 @@ final class TRPTimelineStepRowView: UIView {
             let resolvedPrice: Double? = step.poi?.additionalData?.price
                 ?? bookingProduct?.price.map { Double($0) }
                 ?? step.poi?.price.map { Double($0) }
-            let currency = step.poi?.additionalData?.currency ?? bookingProduct?.currency ?? "EUR"
+            let currency = TRPCurrencyHelper.displayCurrency(step.poi?.additionalData?.currency ?? bookingProduct?.currency, legacyDefault: "EUR")
             priceRow.configure(value: resolvedPrice, currency: currency)
         }
 

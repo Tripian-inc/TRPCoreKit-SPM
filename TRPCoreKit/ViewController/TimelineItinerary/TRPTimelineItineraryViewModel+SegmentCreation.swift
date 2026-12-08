@@ -27,7 +27,8 @@ extension TRPTimelineItineraryViewModel {
     }
 
     /// Activity ids the engine must not suggest: booked/reserved activities anywhere in the trip,
-    /// activity steps already planned on `date`, and favourites the user removed from the timeline.
+    /// activity steps already planned on `date`, favourites the user removed from the timeline,
+    /// and activities the user deleted from the timeline (`TRPRemovedActivityExclusionStorage`).
     /// - Parameter date: "yyyy-MM-dd" or "yyyy-MM-dd HH:mm"; only the day part is compared.
     internal func collectExcludedActivityIds(for city: TRPCity, on date: String) -> [String] {
         guard let timeline = timeline else { return [] }
@@ -54,7 +55,28 @@ extension TRPTimelineItineraryViewModel {
             append(TRPActivityIdFormat.make(baseId, cityId: favouriteCityId ?? city.id))
         }
 
-        return ids
+        return TRPRemovedActivityExclusion.union(
+            ids,
+            TRPRemovedActivityExclusionStorage.excludedActivityIds(tripHash: timeline.tripHash,
+                                                                  defaults: removedActivityExclusionDefaults)
+        )
+    }
+
+    /// Favourite activities of `city` to ask the engine for, in API form, minus the ones the user
+    /// removed from the timeline (`TRPRemovedActivityExclusionStorage`).
+    internal func recommendationIncludedActivityIds(for city: TRPCity) -> [String] {
+        let cityId = city.id
+        let favouriteIds: [String] = filteredFavoriteItems.compactMap { item in
+            guard let activityId = item.activityId else { return nil }
+            guard item.cityId == cityId else { return nil }
+            return TRPActivityIdFormat.make(activityId, cityId: cityId)
+        }
+        guard let tripHash = timeline?.tripHash else { return favouriteIds }
+        return TRPRemovedActivityExclusion.filteringRemoved(
+            favouriteIds,
+            removed: TRPRemovedActivityExclusionStorage.excludedActivityIds(tripHash: tripHash,
+                                                                           defaults: removedActivityExclusionDefaults)
+        )
     }
 
     /// "Recommendations", "Recommendations 2", … unique per day/city. Only applies to `.itinerary` segments.
@@ -129,23 +151,75 @@ extension TRPTimelineItineraryViewModel {
               let endTime = data.endTime,
               let startingPointLocation = data.startingPointLocation else {
 
-            delegate?.viewModel(error: NSError(
+            delegate?.viewModel(error: AddPlanFailureMessage.presentableError(for: NSError(
                 domain: "TRPTimelineItinerary",
                 code: -1,
                 userInfo: [NSLocalizedDescriptionKey: "Missing required data for segment creation"]
-            ))
+            )))
             return
         }
 
-        let tripHash = timeline.tripHash
-
         if let selectedDay = data.selectedDay,
-           let index = data.availableDays.firstIndex(where: { Calendar.current.isDate($0, inSameDayAs: selectedDay) }) {
-            pendingNavigationDayIndex = index
+           AddPlanTimeRangeRule.isStartInPast(startTime, on: selectedDay, cityTimeZone: TimePickerBounds.cityTimeZone(of: city)) {
+            delegate?.viewModel(error: AddPlanFailureMessage.presentableError(for: AddPlanStartInPastError()))
+            return
+        }
+
+        guard isTimelineWriteDeferred else {
+            setPendingNavigationDay(for: data)
+            delegate?.timelineItineraryViewModel(showLottieLoading: true)
+            sendSmartRecommendationSegment(data: data,
+                                           tripHash: timeline.tripHash,
+                                           city: city,
+                                           startTime: startTime,
+                                           endTime: endTime,
+                                           startingPointLocation: startingPointLocation,
+                                           finished: {})
+            return
         }
 
         delegate?.timelineItineraryViewModel(showLottieLoading: true)
+        enqueueTimelineWrite({ [weak self] finished in
+            guard let self = self else {
+                finished()
+                return
+            }
+            guard let tripHash = self.timeline?.tripHash else {
+                self.delegate?.timelineItineraryViewModel(showLottieLoading: false)
+                finished()
+                return
+            }
+            self.setPendingNavigationDay(for: data)
+            self.sendSmartRecommendationSegment(data: data,
+                                                tripHash: tripHash,
+                                                city: city,
+                                                startTime: startTime,
+                                                endTime: endTime,
+                                                startingPointLocation: startingPointLocation,
+                                                finished: finished)
+        }, onDrop: { [weak self] in
+            self?.delegate?.timelineItineraryViewModel(showLottieLoading: false)
+        }, onRefreshFailure: { [weak self] error in
+            self?.delegate?.timelineItineraryViewModel(showLottieLoading: false)
+            self?.delegate?.viewModel(error: AddPlanFailureMessage.presentableError(for: error))
+        })
+    }
 
+    private func setPendingNavigationDay(for data: AddPlanData) {
+        if let selectedDay = data.selectedDay,
+           let index = data.availableDays.firstIndex(where: { CityDayClock.dayCalendar.isDate($0, inSameDayAs: selectedDay) }) {
+            pendingNavigationDayIndex = index
+        }
+    }
+
+    /// Builds and sends the smart recommendation segment, then waits for its generation; `finished` runs when the PUT returns.
+    private func sendSmartRecommendationSegment(data: AddPlanData,
+                                                tripHash: String,
+                                                city: TRPCity,
+                                                startTime: Date,
+                                                endTime: Date,
+                                                startingPointLocation: TRPLocation,
+                                                finished: @escaping () -> Void) {
         let profile = TRPCreateEditTimelineSegmentProfile(tripHash: tripHash)
 
         profile.segmentType = .itinerary
@@ -174,6 +248,8 @@ extension TRPTimelineItineraryViewModel {
         }
 
         let dateFormatter = DateFormatter()
+        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dateFormatter.calendar = Calendar(identifier: .gregorian)
         dateFormatter.dateFormat = "yyyy-MM-dd HH:mm"
         profile.startDate = dateFormatter.string(from: startTime)
         profile.endDate = dateFormatter.string(from: endTime)
@@ -185,12 +261,7 @@ extension TRPTimelineItineraryViewModel {
         }
 
         if !filteredFavoriteItems.isEmpty {
-            let cityId = city.id
-            profile.activityIds = filteredFavoriteItems.compactMap { item in
-                guard let activityId = item.activityId else { return nil }
-                guard item.cityId == cityId else { return nil }
-                return TRPActivityIdFormat.make(activityId, cityId: cityId)
-            }
+            profile.activityIds = recommendationIncludedActivityIds(for: city)
         }
 
         let excludedActivityIds = collectExcludedActivityIds(for: city, on: profile.startDate ?? "")
@@ -198,11 +269,14 @@ extension TRPTimelineItineraryViewModel {
             profile.excludedActivityIds = excludedActivityIds
         }
 
-        let repository = TRPTimelineRepository()
-        repository.createEditTimelineSegment(profile: profile) { [weak self] result in
-            guard let self = self else { return }
+        timelineRepository.createEditTimelineSegment(profile: profile) { [weak self] result in
+            guard let self = self else {
+                finished()
+                return
+            }
 
             DispatchQueue.main.async {
+                defer { finished() }
                 switch result {
                 case .success(let success):
                     if success {
@@ -214,19 +288,20 @@ extension TRPTimelineItineraryViewModel {
                             TRPAnalyticsParam.cityId: city.id,
                             TRPAnalyticsParam.time: "\(startTime)-\(endTime)"
                         ])
+                        self.markTimelineStale()
                         self.waitForSegmentGeneration(tripHash: tripHash)
                     } else {
                         self.delegate?.timelineItineraryViewModel(showLottieLoading: false)
                         self.delegate?.viewModel(error: NSError(
                             domain: "TRPTimelineItinerary",
                             code: -2,
-                            userInfo: [NSLocalizedDescriptionKey: "Failed to create smart recommendation"]
+                            userInfo: [NSLocalizedDescriptionKey: TimelineLocalizationKeys.localized(TimelineLocalizationKeys.errorSomethingWentWrong)]
                         ))
                     }
 
                 case .failure(let error):
                     self.delegate?.timelineItineraryViewModel(showLottieLoading: false)
-                    self.delegate?.viewModel(error: error)
+                    self.delegate?.viewModel(error: AddPlanFailureMessage.presentableError(for: error))
                 }
             }
         }
@@ -234,17 +309,29 @@ extension TRPTimelineItineraryViewModel {
 
     /// Polls until `generatedStatus != 0`. When `silent`, the window loader and error alert are suppressed but refresh state is still broadcast.
     public func waitForSegmentGeneration(tripHash: String, silent: Bool = false) {
+        waitForSegmentGeneration(tripHash: tripHash, silent: silent, onSettled: nil)
+    }
+
+    /// `waitForSegmentGeneration(tripHash:silent:)` that reports its end to `onSettled` (true when generated) exactly once.
+    /// With `onSettled`, this view model's own refresh on completion is skipped so the caller refreshes. A newer wait
+    /// settles an older pending one with `false`, and failures of a superseded wait are not broadcast.
+    internal func waitForSegmentGeneration(tripHash: String, silent: Bool, onSettled: ((Bool) -> Void)?) {
+        generationWaitToken += 1
+        let token = generationWaitToken
+        let supersededSettle = pendingGenerationSettle
+        pendingGenerationSettle = onSettled
+        supersededSettle?(false)
+
         if !silent {
             delegate?.timelineItineraryViewModel(showLottieLoading: true)
         }
         TRPTimelineRefreshState.shared.setRefreshing()
 
-        let repository = TRPTimelineRepository()
         let modelRepository = TRPTimelineModelRepository()
 
         // Stored as instance var to prevent deallocation mid-poll.
         checkAllPlanUseCase = TRPTimelineCheckAllPlanUseCases(
-            timelineRepository: repository,
+            timelineRepository: timelineRepository,
             timelineModelRepository: modelRepository
         )
 
@@ -253,10 +340,20 @@ extension TRPTimelineItineraryViewModel {
             guard isGenerated else { return }
 
             DispatchQueue.main.async {
-                self.checkAllPlanUseCase = nil
+                let isCurrentWait = token == self.generationWaitToken
+                if isCurrentWait {
+                    self.checkAllPlanUseCase = nil
+                }
 
-                // The VM's own `TRPTimelineRefreshState` observer applies the pending day + refreshTimeline, shared with silent sibling paths.
+                guard isCurrentWait, let settle = self.pendingGenerationSettle else {
+                    TRPTimelineRefreshState.shared.setCompleted()
+                    return
+                }
+                self.pendingGenerationSettle = nil
+                self.isBroadcastingOwnGeneration = true
                 TRPTimelineRefreshState.shared.setCompleted()
+                self.isBroadcastingOwnGeneration = false
+                settle(true)
             }
         }
 
@@ -271,12 +368,16 @@ extension TRPTimelineItineraryViewModel {
                 DispatchQueue.main.async {
                     if !silent {
                         self.delegate?.timelineItineraryViewModel(showLottieLoading: false)
-                        self.delegate?.viewModel(error: error)
+                        self.delegate?.viewModel(error: AddPlanFailureMessage.presentableError(for: error))
                     }
+                    guard token == self.generationWaitToken else { return }
                     self.checkAllPlanUseCase = nil
 
                     // Broadcast regardless of silent — subscribers decide UX.
                     TRPTimelineRefreshState.shared.setFailed(error)
+                    let settle = self.pendingGenerationSettle
+                    self.pendingGenerationSettle = nil
+                    settle?(false)
                 }
             }
         }
@@ -284,40 +385,89 @@ extension TRPTimelineItineraryViewModel {
 
     // MARK: - Remove Segment
 
-    public func removeSegment(_ segment: TRPTimelineSegment) {
+    /// Deletes a segment the user chose to remove and records its recommended activities as excluded
+    /// for future recommendations. `completion` runs on the main queue once the timeline has refreshed.
+    public func removeSegment(_ segment: TRPTimelineSegment, completion: ((Result<Bool, Error>) -> Void)? = nil) {
         guard let timeline = timeline,
               let segments = timeline.tripProfile?.segments else { return }
 
-        guard let segmentIndex = segments.firstIndex(where: { $0 === segment }) else {
-            delegate?.viewModel(error: NSError(domain: "Timeline", code: -1, userInfo: [NSLocalizedDescriptionKey: "Segment not found"]))
+        guard isTimelineWriteDeferred else {
+            guard let segmentIndex = segments.firstIndex(where: { $0 === segment }) else {
+                let error = NSError(domain: "Timeline", code: -1, userInfo: [NSLocalizedDescriptionKey: "Segment not found"])
+                delegate?.viewModel(error: AddPlanFailureMessage.presentableError(for: error))
+                completion?(.failure(error))
+                return
+            }
+            deleteSegment(segment, at: segmentIndex, in: timeline, isLoaderShown: false, completion: completion, finished: {})
             return
         }
-
-        let tripHash = timeline.tripHash
 
         let removingText = LoadingLocalizationKeys.localized(LoadingLocalizationKeys.removingFromPlan)
         delegate?.viewModel(showLottie: .bottomSheet, textMode: .single(removingText))
 
-        let repository = TRPTimelineRepository()
-        repository.deleteTimelineSegment(tripHash: tripHash, segmentIndex: segmentIndex) { [weak self] result in
-            guard let self = self else { return }
+        let key = TimelineSegmentKey(segment)
+        enqueueTimelineWrite({ [weak self] finished in
+            guard let self = self else { return finished() }
+            guard let currentTimeline = self.timeline,
+                  let target = self.currentSegment(matching: segment, key: key) else {
+                return self.dropStaleWrite(completion: completion, finished: finished)
+            }
+            self.deleteSegment(target.segment, at: target.index, in: currentTimeline, isLoaderShown: true, completion: completion, finished: finished)
+        }, onDrop: { [weak self] in
+            self?.hideBottomSheetLottieForDroppedWrite()
+        }, onRefreshFailure: { [weak self] error in
+            self?.hideBottomSheetLottie(thenShow: error)
+            completion?(.failure(error))
+        })
+    }
+
+    /// Sends the segment deletion behind `removeSegment`, keeping the bottom-sheet loader up through the refresh;
+    /// `finished` runs after `completion`.
+    private func deleteSegment(_ segment: TRPTimelineSegment,
+                               at segmentIndex: Int,
+                               in timeline: TRPTimeline,
+                               isLoaderShown: Bool,
+                               completion: ((Result<Bool, Error>) -> Void)?,
+                               finished: @escaping () -> Void) {
+        let tripHash = timeline.tripHash
+        let removedActivityIds = TRPRemovedActivityExclusion.activityIds(
+            removing: segment,
+            plan: findMatchingPlan(for: segment, in: timeline.plans ?? [])
+        )
+
+        if !isLoaderShown {
+            let removingText = LoadingLocalizationKeys.localized(LoadingLocalizationKeys.removingFromPlan)
+            delegate?.viewModel(showLottie: .bottomSheet, textMode: .single(removingText))
+        }
+
+        timelineRepository.deleteTimelineSegment(tripHash: tripHash, segmentIndex: segmentIndex) { [weak self] result in
+            guard let self = self else { return finished() }
 
             DispatchQueue.main.async {
                 switch result {
                 case .success(let success):
                     if success {
+                        self.markTimelineStale()
                         self.logSegmentEvent(TRPAnalyticsEvent.stepRemoved, segment: segment)
-                        // Drop the cached availability decision so a later re-add starts clean.
                         self.clearCachedAvailability(for: segment)
-                        // Keep the sheet up through the refresh so the loader covers the full operation.
+                        TRPRemovedActivityExclusionStorage.addExcludedActivityIds(removedActivityIds,
+                                                                                 tripHash: tripHash,
+                                                                                 defaults: self.removedActivityExclusionDefaults)
                         self.fetchAndRefreshTimeline { _ in
                             self.delegate?.viewModel(hideLottie: .bottomSheet)
+                            completion?(.success(true))
+                            finished()
                         }
                     } else {
-                        self.hideBottomSheetLottie(thenShow: NSError(domain: "Timeline", code: -1, userInfo: [NSLocalizedDescriptionKey: "Failed to remove segment"]))
+                        let error = NSError(domain: "Timeline", code: -1, userInfo: [NSLocalizedDescriptionKey: "Failed to remove segment"])
+                        self.hideBottomSheetLottie(thenShow: error)
+                        completion?(.failure(error))
+                        finished()
                     }
                 case .failure(let error):
                     self.hideBottomSheetLottie(thenShow: error)
+                    completion?(.failure(error))
+                    finished()
                 }
             }
         }

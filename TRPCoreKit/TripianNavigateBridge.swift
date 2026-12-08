@@ -50,13 +50,6 @@ public class TripianNavigateBridge {
     public var onAnalyticsEvent: ((String, [String: Any]) -> Void)?
 
     private init() {}
-
-    private static let dateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
 }
 
 // MARK: - TRPCoreKitDelegate
@@ -81,7 +74,7 @@ extension TripianNavigateBridge: TRPCoreKitDelegate {
         let productId = TRPCoreKit.shared.provider.activityDetailId(fromRaw: activityId)
         onNavigate?(TripianNavigateParams(type: Self.typeActivityReservation,
                                           productId: productId,
-                                          date: Self.dateFormatter.string(from: date)))
+                                          date: CityDayClock.dayKey(date)))
     }
 
     public func trpCoreKitDidCreateTimeline(tripHash: String) {

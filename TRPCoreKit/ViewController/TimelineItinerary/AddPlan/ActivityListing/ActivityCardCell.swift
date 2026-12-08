@@ -55,7 +55,21 @@ class ActivityCardCell: UITableViewCell {
         let label = UILabel()
         label.font = FontSet.montserratSemiBold.font(16)
         label.textColor = ColorSet.primaryText.uiColor
-        label.numberOfLines = 2
+        label.numberOfLines = 3
+        label.lineBreakMode = .byTruncatingTail
+        return label
+    }()
+
+    private let addedTagLabel: TRPPaddingLabel = {
+        let label = TRPPaddingLabel(4, 4, 8, 8)
+        label.font = FontSet.montserratMedium.font(10)
+        label.textColor = ColorSet.fgGreen.uiColor
+        label.backgroundColor = ColorSet.bgGreen.uiColor
+        label.textAlignment = .center
+        label.layer.cornerRadius = 4
+        label.clipsToBounds = true
+        label.text = AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.listingAdded)
+        label.isHidden = true
         return label
     }()
 
@@ -242,6 +256,7 @@ class ActivityCardCell: UITableViewCell {
         durationStackView.addArrangedSubview(languageLabel)
 
         contentStackView.addArrangedSubview(titleLabel)
+        contentStackView.addArrangedSubview(addedTagLabel)
         contentStackView.addArrangedSubview(ratingStackView)
         contentStackView.addArrangedSubview(durationStackView)
         contentStackView.addArrangedSubview(freeCancellationLabel)
@@ -393,17 +408,20 @@ class ActivityCardCell: UITableViewCell {
 
     // MARK: - Configuration
 
-    func configure(with tour: TRPTourProduct) {
+    /// - Parameter isAdded: Shows the "Added" tag when the activity is already planned on any trip day.
+    func configure(with tour: TRPTourProduct, isAdded: Bool = false) {
         exitSkeletonMode()
 
         self.tour = tour
         titleLabel.text = tour.name
+        addedTagLabel.text = AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.listingAdded)
+        addedTagLabel.isHidden = !isAdded
 
         updateRating(rating: tour.rating, ratingCount: tour.ratingCount)
         updateDuration(minutes: tour.duration)
         hideLanguageLabels()
         updateCancellation(isCancellable: tour.isCancellable)
-        updatePrice(value: tour.price, currency: tour.currency ?? "EUR")
+        updatePrice(value: tour.price, currency: TRPCurrencyHelper.displayCurrency(tour.currency, legacyDefault: "EUR"))
         updateImage(urlString: tour.image?.url)
     }
 
@@ -420,6 +438,7 @@ class ActivityCardCell: UITableViewCell {
         priceLabel.isHidden = true
         addButton.isHidden = true
         separatorView.isHidden = true
+        addedTagLabel.isHidden = true
 
         imageSkeletonView.isHidden = false
         titleSkeletonView.isHidden = false
@@ -472,6 +491,7 @@ class ActivityCardCell: UITableViewCell {
     func configure(with favoriteItem: TRPSegmentFavoriteItem, tourProduct: TRPTourProduct) {
         self.tour = tourProduct
         titleLabel.text = favoriteItem.title
+        addedTagLabel.isHidden = true
 
         updateRating(rating: favoriteItem.rating, ratingCount: favoriteItem.ratingCount)
         updateDuration(minutes: favoriteItem.duration.map { Int($0) })
@@ -487,7 +507,7 @@ class ActivityCardCell: UITableViewCell {
 
         updatePrice(
             value: favoriteItem.price?.value,
-            currency: favoriteItem.price?.currency ?? "EUR",
+            currency: TRPCurrencyHelper.displayCurrency(favoriteItem.price?.currency, legacyDefault: "EUR"),
             convertFromCents: true
         )
 

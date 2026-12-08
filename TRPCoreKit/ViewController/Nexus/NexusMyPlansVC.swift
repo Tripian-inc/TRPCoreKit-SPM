@@ -20,6 +20,9 @@ public class NexusMyPlansVC: TRPBaseUIViewController {
 
     private let viewModel = NexusMyPlansViewModel()
 
+    /// Upcoming trips already fetched by the caller; shown on the first appearance instead of fetching them again.
+    var initialTrips: [TRPTimeline]?
+
     // MARK: - UI
     private lazy var headerView: UIView = {
         let v = UIView()
@@ -132,7 +135,6 @@ public class NexusMyPlansVC: TRPBaseUIViewController {
         ])
 
         viewModel.delegate = self
-        viewModel.loadTrips()
         TRPAnalytics.screen(TRPAnalyticsScreen.myPlans)
     }
 
@@ -140,7 +142,12 @@ public class NexusMyPlansVC: TRPBaseUIViewController {
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(true, animated: false)
         // Refresh so a trip just created via the FAB appears on return.
-        viewModel.loadTrips()
+        if let initialTrips {
+            self.initialTrips = nil
+            viewModel.showTrips(initialTrips)
+        } else {
+            viewModel.loadTrips()
+        }
     }
 
     // MARK: - Actions

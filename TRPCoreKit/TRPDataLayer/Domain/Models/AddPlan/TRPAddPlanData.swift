@@ -61,6 +61,9 @@ public struct TRPAddPlanData {
     /// Segment index for edit mode (updating existing segment)
     public var segmentIndex: Int?
 
+    /// The timeline that holds this flow's writes behind its sync chain.
+    internal weak var writeGate: TimelineWriteGating?
+
     public init() {}
 }
 

@@ -12,12 +12,17 @@ import TRPFoundationKit
 public protocol AddPlanPOIListingViewModelDelegate: ViewModelDelegate {
     func poisDidLoad()
     func segmentCreatedSuccessfully()
+    /// Fired after a place was added to `day`, the day picked in the time sheet; defaults to `segmentCreatedSuccessfully()`.
+    func segmentCreatedSuccessfully(on day: Date?)
     /// Fired when `loadingStyle` changes so the VC can swap loading UIs without a full reload.
     func poiLoadingStateDidChange()
 }
 
 public extension AddPlanPOIListingViewModelDelegate {
     func poiLoadingStateDidChange() {}
+    func segmentCreatedSuccessfully(on day: Date?) {
+        segmentCreatedSuccessfully()
+    }
 }
 
 public class AddPlanPOIListingViewModel {
@@ -37,7 +42,7 @@ public class AddPlanPOIListingViewModel {
     private var allCategoryIds: [Int] = []
 
     private var poiUseCases: TRPPoiUseCases
-    private var timelineRepository: TRPTimelineRepository
+    var timelineRepository: TimelineRepository
     private var isLoadingMore: Bool = false
     private var currentPage: Int = 1
     private var totalPages: Int = 1
@@ -53,6 +58,21 @@ public class AddPlanPOIListingViewModel {
     /// "yyyy-MM-dd" → POI ids that day already holds. Seeded from the timeline this screen was
     /// opened with and kept up to date locally as places are added.
     public var poiIdsByDay: [String: [String]] = [:]
+
+    /// "yyyy-MM-dd" → the day's timed items a new place is checked against. Seeded from the timeline
+    /// this screen was opened with and kept up to date locally as places are added.
+    public var timeSlotsByDay: [String: [PlannedTimeSlot]] = [:]
+
+    /// Receives every slot added here so add screens opened later from the same timeline see it.
+    public var addedTimeSlots: AddPlanAddedTimeSlots?
+
+    /// City whose clock decides whether a trip day is already past in the time sheet's day row; nil falls back to the selected city.
+    var plannedCityForDay: ((Date) -> TRPCity?)?
+
+    /// Waits for the trip's segments to finish generating after an add, then calls back; replaceable in tests.
+    lazy var awaitSegmentGeneration: (_ tripHash: String, _ onGenerated: @escaping () -> Void) -> Void = { [weak self] tripHash, onGenerated in
+        self?.waitForTimelineRefreshAfterCreation(tripHash: tripHash, onGenerated: onGenerated)
+    }
 
     // MARK: - Initialization
     public init(planData: AddPlanData, categoryType: POIListingCategoryType) {
@@ -70,19 +90,64 @@ public class AddPlanPOIListingViewModel {
 
     /// True when the chosen day already holds `poi`, so it must not be added again.
     public func isPlannedOnSelectedDay(_ poi: TRPPoi) -> Bool {
-        guard let day = selectedDayKey() else { return false }
-        return poiIdsByDay[day]?.contains(poi.id) ?? false
+        guard let day = planData.selectedDay else { return false }
+        return isPlanned(poi, on: day)
     }
 
-    private func selectedDayKey() -> String? {
-        guard let day = planData.selectedDay else { return nil }
-        return TRPDateHelper.formatDateString(day)
+    /// True when `day` already holds `poi`.
+    public func isPlanned(_ poi: TRPPoi, on day: Date) -> Bool {
+        return poiIdsByDay[CityDayClock.dayKey(day)]?.contains(poi.id) ?? false
     }
 
-    private func markPoiAdded(_ poi: TRPPoi) {
-        guard let day = selectedDayKey() else { return }
+    /// The city whose clock greys out past days in the time sheet's day row.
+    func cityForDayPicker(on day: Date) -> TRPCity? {
+        return plannedCityForDay?(day) ?? planData.selectedCity
+    }
+
+    /// True when `poi` is already planned on any trip day; drives the listing's "Added" tag.
+    public func isPlannedOnAnyDay(_ poi: TRPPoi) -> Bool {
+        return AddPlanListingAddedMatcher.isPoiPlanned(poiId: poi.id, in: poiIdsByDay)
+    }
+
+    private func markPoiAdded(_ poi: TRPPoi, on targetDay: Date) {
+        let day = CityDayClock.dayKey(targetDay)
         guard !(poiIdsByDay[day]?.contains(poi.id) ?? false) else { return }
         poiIdsByDay[day, default: []].append(poi.id)
+    }
+
+    private func markTimeSlotAdded(_ slot: PlannedTimeSlot?, on targetDay: Date) {
+        guard let slot = slot else { return }
+        let day = CityDayClock.dayKey(targetDay)
+        timeSlotsByDay[day, default: []].append(slot)
+        addedTimeSlots?.record(slot, dayKey: day)
+    }
+
+    /// The range `createManualPoiSegment` would write for `poi` on `targetDay`, or nil when it is not a usable timed range.
+    private func scheduledTimeSlot(poi: TRPPoi, startTime: Date, endTime: Date, on targetDay: Date) -> PlannedTimeSlot? {
+        let range = combinedDates(on: targetDay, startTime: startTime, endTime: endTime)
+        guard AddPlanScheduleChecker.isCheckable(start: range.start, end: range.end) else { return nil }
+
+        return PlannedTimeSlot(id: poi.id,
+                               title: poi.name,
+                               start: range.start,
+                               end: range.end,
+                               coordinate: poi.coordinate.flatMap { $0.isMissingOrZero ? nil : $0 })
+    }
+
+    /// The live schedule warning for adding `poi` on `day` (the selected day when nil), or nil when that day has no timed plans.
+    func makeScheduleWarningSource(for poi: TRPPoi, on day: Date? = nil) -> TRPTimeRangeScheduleWarningSource? {
+        guard let selectedDay = day ?? planData.selectedDay,
+              let daySlots = timeSlotsByDay[CityDayClock.dayKey(selectedDay)], !daySlots.isEmpty else {
+            return nil
+        }
+
+        return AddPlanPOIScheduleWarningSource(
+            evaluator: AddPlanScheduleWarningEvaluator(coordinate: poi.coordinate),
+            daySlots: daySlots,
+            rangeOnPlanDay: { [weak self] startTime, endTime in
+                self?.combinedDates(on: selectedDay, startTime: startTime, endTime: endTime) ?? (startTime, endTime)
+            }
+        )
     }
 
     public func getTitle() -> String {
@@ -319,13 +384,20 @@ public class AddPlanPOIListingViewModel {
     }
 
     // MARK: - Segment Creation
-    public func createManualPoiSegment(poi: TRPPoi, startTime: Date, endTime: Date) {
+    /// Adds `poi` on `day`, the day picked in the time sheet, or on the selected day when nil.
+    public func createManualPoiSegment(poi: TRPPoi, startTime: Date, endTime: Date, on day: Date? = nil) {
         guard let tripHash = planData.tripHash,
-              let selectedDay = planData.selectedDay,
+              let selectedDay = day ?? planData.selectedDay,
               let selectedCity = planData.selectedCity else {
             delegate?.viewModel(error: GeneralError.customMessage(
                 AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.errorMissingData)
             ))
+            return
+        }
+        guard !CityDayClock.isStartMinuteInPast(CityDayClock.minute(of: startTime),
+                                                on: selectedDay,
+                                                cityTimeZone: TimePickerBounds.cityTimeZone(of: selectedCity)) else {
+            delegate?.viewModel(error: AddPlanStartInPastError())
             return
         }
 
@@ -347,9 +419,59 @@ public class AddPlanPOIListingViewModel {
 
         segment.includePoiIds = [poi.id]
 
+        let (combinedStartDate, combinedEndDate) = combinedDates(on: selectedDay, startTime: startTime, endTime: endTime)
+        let addedSlot = scheduledTimeSlot(poi: poi, startTime: startTime, endTime: endTime, on: selectedDay)
+
+        let dateFormatter = DateFormatter()
+        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dateFormatter.calendar = Calendar(identifier: .gregorian)
+        dateFormatter.dateFormat = "yyyy-MM-dd HH:mm"
+        segment.startDate = dateFormatter.string(from: combinedStartDate)
+        segment.endDate = dateFormatter.string(from: combinedEndDate)
+
+        let sendCreate: TimelineSyncGate.Action = { [weak self] finished in
+            guard let self = self else { return finished() }
+            self.timelineRepository.createEditTimelineSegment(profile: segment) { [weak self] result in
+                guard let self = self else { return finished() }
+
+                DispatchQueue.main.async {
+                    defer { finished() }
+                    switch result {
+                    case .success:
+                        self.planData.writeGate?.markTimelineStale()
+                        self.markPoiAdded(poi, on: selectedDay)
+                        self.markTimeSlotAdded(addedSlot, on: selectedDay)
+                        self.awaitSegmentGeneration(tripHash) { [weak delegate = self.delegate] in
+                            delegate?.segmentCreatedSuccessfully(on: selectedDay)
+                        }
+                    case .failure(let error):
+                        self.delegate?.viewModel(error: error)
+                    }
+                }
+            }
+        }
+        runTimelineWrite(sendCreate)
+    }
+
+    /// Runs `write` now, or behind the timeline's sync chain when the timeline holds writes; a dropped write only hides
+    /// the bottom-sheet loader the screen showed for it, and a failed stale-timeline refetch reports its error unsent.
+    private func runTimelineWrite(_ write: @escaping TimelineSyncGate.Action) {
+        guard let gate = planData.writeGate, gate.isTimelineWriteDeferred else {
+            write {}
+            return
+        }
+        gate.enqueueTimelineWrite(write, onDrop: { [weak self] in
+            self?.delegate?.viewModel(hideLottie: .bottomSheet)
+        }, onRefreshFailure: { [weak self] error in
+            self?.delegate?.viewModel(error: error)
+        })
+    }
+
+    /// `selectedDay`'s trip day (read in UTC) combined with the hour and minute of the picked start and end times.
+    private func combinedDates(on selectedDay: Date, startTime: Date, endTime: Date) -> (start: Date, end: Date) {
         let calendar = Calendar.current
 
-        let dayComponents = calendar.dateComponents([.year, .month, .day], from: selectedDay)
+        let dayComponents = CityDayClock.dayCalendar.dateComponents([.year, .month, .day], from: selectedDay)
         let startTimeComponents = calendar.dateComponents([.hour, .minute], from: startTime)
         let endTimeComponents = calendar.dateComponents([.hour, .minute], from: endTime)
 
@@ -367,32 +489,13 @@ public class AddPlanPOIListingViewModel {
         endDateComponents.hour = endTimeComponents.hour
         endDateComponents.minute = endTimeComponents.minute
 
-        let combinedStartDate = calendar.date(from: startDateComponents) ?? selectedDay
-        let combinedEndDate = calendar.date(from: endDateComponents) ?? selectedDay
-
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyy-MM-dd HH:mm"
-        segment.startDate = dateFormatter.string(from: combinedStartDate)
-        segment.endDate = dateFormatter.string(from: combinedEndDate)
-
-        // Create, then poll for regeneration before signaling success (VC keeps its loader up through both phases).
-        timelineRepository.createEditTimelineSegment(profile: segment) { [weak self] result in
-            guard let self = self else { return }
-
-            DispatchQueue.main.async {
-                switch result {
-                case .success:
-                    self.markPoiAdded(poi)
-                    self.waitForTimelineRefreshAfterCreation(tripHash: tripHash)
-                case .failure(let error):
-                    self.delegate?.viewModel(error: error)
-                }
-            }
-        }
+        let start = calendar.date(from: startDateComponents) ?? selectedDay
+        let end = calendar.date(from: endDateComponents) ?? selectedDay
+        return (start, end)
     }
 
     /// Polls for segment-generation completion so the host's `TRPTimelineRefreshState` observer drives a silent refresh.
-    private func waitForTimelineRefreshAfterCreation(tripHash: String) {
+    private func waitForTimelineRefreshAfterCreation(tripHash: String, onGenerated: @escaping () -> Void) {
         TRPTimelineRefreshState.shared.setRefreshing()
 
         let timelineRepo = TRPTimelineRepository()
@@ -407,7 +510,7 @@ public class AddPlanPOIListingViewModel {
             DispatchQueue.main.async {
                 TRPTimelineRefreshState.shared.setCompleted()
                 self.checkAllPlanUseCase = nil
-                self.delegate?.segmentCreatedSuccessfully()
+                onGenerated()
             }
         }
 

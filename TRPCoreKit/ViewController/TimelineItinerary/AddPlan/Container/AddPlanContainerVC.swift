@@ -334,6 +334,7 @@ public class AddPlanContainerVC: TRPBaseUIViewController, DynamicHeightPresentab
 
     @objc private func continueButtonTapped() {
         let currentStep = viewModel.getCurrentStep()
+        guard !rejectPastStartIfNeeded(at: currentStep) else { return }
 
         if canContinue(currentStep: currentStep) {
             if currentStep == .selectDayAndCity &&
@@ -377,12 +378,34 @@ public class AddPlanContainerVC: TRPBaseUIViewController, DynamicHeightPresentab
             }
             return viewModel.planData.startingPointLocation != nil &&
                    endTime > startTime &&
+                   !isStartInPast(startTime) &&
                    viewModel.planData.travelers > 0
         case .categorySelection:
             return !viewModel.planData.selectedCategories.isEmpty
         }
     }
-    
+
+    private func isStartInPast(_ startTime: Date) -> Bool {
+        guard let selectedDay = viewModel.planData.selectedDay else { return false }
+        return AddPlanTimeRangeRule.isStartInPast(
+            startTime,
+            on: selectedDay,
+            cityTimeZone: viewModel.planData.selectedCity?.resolvedTimezone() ?? .current
+        )
+    }
+
+    /// Keeps the sheet open and tells the user when the planned start has fallen behind the city's clock
+    /// since it was picked. Returns true when continuing was rejected.
+    private func rejectPastStartIfNeeded(at step: AddPlanSteps) -> Bool {
+        guard step != .selectDayAndCity,
+              let startTime = viewModel.planData.startTime,
+              isStartInPast(startTime) else { return false }
+        EvrAlertView.showAlert(contentText: AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.pastTimesUnavailable),
+                               type: .error)
+        updateContinueButtonState()
+        return true
+    }
+
     private func updateUI() {
         let currentStep = viewModel.getCurrentStep()
 
@@ -410,6 +433,7 @@ extension AddPlanContainerVC: AddPlanContainerViewModelDelegate {
     }
     
     public func planCompleted(data: AddPlanData) {
+        guard !rejectPastStartIfNeeded(at: viewModel.getCurrentStep()) else { return }
         delegate?.addPlanContainerDidComplete(self, data: data)
         dismiss(animated: true)
     }

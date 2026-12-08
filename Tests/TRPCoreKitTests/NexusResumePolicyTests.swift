@@ -125,6 +125,46 @@ struct NexusResumePolicyTests {
         #expect(decision == .create)
     }
 
+    @Test("Fetch failure with a failed background login ends as loginFailed")
+    func testFetchFailureWithFailedLoginIsLoginFailed() {
+        struct DummyError: Error {}
+        let itin = itinerary(start: "2026-10-21 00:00", end: "2026-10-28 00:00")
+
+        let decision = NexusResumePolicy.decide(fetchResult: .failure(DummyError()), itinerary: itin, backgroundLoginFailed: true)
+
+        #expect(decision == .loginFailed)
+    }
+
+    @Test("Fetch failure without a failed background login still creates")
+    func testFetchFailureWithoutFailedLoginCreates() {
+        struct DummyError: Error {}
+        let itin = itinerary(start: "2026-10-21 00:00", end: "2026-10-28 00:00")
+
+        let decision = NexusResumePolicy.decide(fetchResult: .failure(DummyError()), itinerary: itin, backgroundLoginFailed: false)
+
+        #expect(decision == .create)
+    }
+
+    @Test("A fetched overlapping timeline resumes even when the background login failed")
+    func testSuccessOverlapResumesDespiteFailedLogin() {
+        let tl = timeline(sentinelFromDay: "2026-10-21", toDay: "2026-10-28")
+        let itin = itinerary(start: "2026-10-20 00:00", end: "2026-10-25 00:00")
+
+        let decision = NexusResumePolicy.decide(fetchResult: .success(tl), itinerary: itin, backgroundLoginFailed: true)
+
+        #expect(decision == .resume)
+    }
+
+    @Test("A fetched disjoint timeline recreates even when the background login failed")
+    func testSuccessDisjointRecreatesDespiteFailedLogin() {
+        let tl = timeline(sentinelFromDay: "2026-10-21", toDay: "2026-10-23")
+        let itin = itinerary(start: "2026-11-01 00:00", end: "2026-11-05 00:00")
+
+        let decision = NexusResumePolicy.decide(fetchResult: .success(tl), itinerary: itin, backgroundLoginFailed: true)
+
+        #expect(decision == .recreate)
+    }
+
     @Test("No TimelineDate sentinel falls back to min and max of segments and overlaps")
     func testNoSentinelFallsBackToMinMaxOfSegmentsAndOverlaps() {
         let tl = timeline(profileSegments: [plainSegment(start: "2026-10-21 09:00", end: "2026-10-22 18:00"),

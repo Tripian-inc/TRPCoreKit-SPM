@@ -40,10 +40,20 @@ public class TRPTimelineItineraryVC: TRPBaseUIViewController {
     /// entry point is "add something to this day" rather than "look at this day", which would
     /// otherwise have to wait for the screen to load before it could ask.
     public var opensAddPlanWhenReady: Bool = false
+    /// True from a timeline update that arrived before the view loaded until the screen first appears; the update is
+    /// drawn when the view loads and a requested add plan sheet opens on appearance.
+    internal var hasTimelineUpdateBeforeViewLoaded: Bool = false
+    /// Hides the shared window loader for the given generation when the closing screen still owns it.
+    internal var hideOwnWindowLoader: (Int) -> Void = { generation in
+        TRPLottieLoadingVC.shared.hideFromWindow(onlyGeneration: generation)
+    }
     internal var map: TRPMapView?
     internal var hasLoadedInitialMapData: Bool = false
     /// Bumped on every route redraw so late completions from a previous day are dropped.
     internal var mapRouteGeneration: Int = 0
+    internal var isMapRouteLoaderShown: Bool = false
+    /// Trip dates the day filter was last configured with.
+    internal var dayFilterDates: [Date] = []
 
     // Cache for route calculations - keyed by route coordinates
     internal var routeCache: [String: TRPStepRouteInfo] = [:]
@@ -74,14 +84,13 @@ public class TRPTimelineItineraryVC: TRPBaseUIViewController {
         let view = TRPTimelineConflictWarningView()
         view.onCloseTapped = { [weak self] in
             guard let self = self else { return }
-            self.conflictWarningDismissedDayIndex = self.viewModel.selectedDayIndex
-            self.updateConflictWarningVisibility()
+            self.dismissConflictWarningForSelectedDay()
         }
         return view
     }()
 
-    /// Day index for which the user dismissed the conflict banner. Reset on timeline refresh.
-    internal var conflictWarningDismissedDayIndex: Int?
+    /// Per-day record of the conflict configuration the user dismissed the banner for.
+    internal var conflictWarningDismissals = TRPTimelineConflictDismissals()
 
     internal lazy var tableView: UITableView = {
         let table = UITableView(frame: .zero, style: .grouped)
@@ -95,14 +104,15 @@ public class TRPTimelineItineraryVC: TRPBaseUIViewController {
         table.rowHeight = UITableView.automaticDimension
         table.sectionHeaderHeight = UITableView.automaticDimension
         table.estimatedSectionHeaderHeight = 80
-        table.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 80, right: 0)
+        table.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: FloatingButtonLayout.listBottomInset, right: 0)
         return table
     }()
 
     internal lazy var mapFloatingButton: TRPFloatingActionButton = {
         let button = TRPFloatingActionButton(
             icon: TRPImageController().getImage(inFramework: "ic_map", inApp: nil),
-            backgroundColor: ColorSet.fg.uiColor
+            backgroundColor: ColorSet.fg.uiColor,
+            size: FloatingButtonLayout.buttonSize
         )
         button.addTarget(self, action: #selector(mapFloatingButtonTapped), for: .touchUpInside)
         return button
@@ -111,7 +121,8 @@ public class TRPTimelineItineraryVC: TRPBaseUIViewController {
     internal lazy var addPlanFloatingButton: TRPFloatingActionButton = {
         let button = TRPFloatingActionButton(
             icon: TRPImageController().getImage(inFramework: "ic_plus_bold", inApp: nil),
-            backgroundColor: ColorSet.primary.uiColor
+            backgroundColor: ColorSet.primary.uiColor,
+            size: FloatingButtonLayout.buttonSize
         )
         button.addTarget(self, action: #selector(addPlanFloatingButtonTapped), for: .touchUpInside)
         return button
@@ -200,6 +211,20 @@ public class TRPTimelineItineraryVC: TRPBaseUIViewController {
     internal let collapsedOffset: CGFloat = 60   // 50% visible (60pt of 120pt)
     internal let expandedOffset: CGFloat = -16   // Fully visible with margin
 
+    /// Geometry of the bottom-trailing floating button stack (map button above the add-plan button).
+    internal enum FloatingButtonLayout {
+        static let buttonSize: CGFloat = 56
+        static let spacing: CGFloat = 16
+        static let bottomMargin: CGFloat = 24
+        static let trailingMargin: CGFloat = 24
+        static let contentClearance: CGFloat = 16
+
+        /// Bottom content inset that keeps the last timeline row clear of the whole button stack.
+        static var listBottomInset: CGFloat {
+            return bottomMargin + buttonSize + spacing + buttonSize + contentClearance
+        }
+    }
+
     private var statusBarHidden: Bool = false
 
     // MARK: - Status Bar
@@ -244,6 +269,10 @@ public class TRPTimelineItineraryVC: TRPBaseUIViewController {
             timelineItineraryViewModel(noCitiesAvailable: true)
         }
 
+        if hasTimelineUpdateBeforeViewLoaded {
+            reload()
+        }
+
         // Deferred to next runloop so Lottie modal presentation doesn't race with this VC's own presentation.
         DispatchQueue.main.async { [weak self] in
             self?.viewModel.loadInitialTimelineIfNeeded()
@@ -253,6 +282,37 @@ public class TRPTimelineItineraryVC: TRPBaseUIViewController {
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(true, animated: false)
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard hasTimelineUpdateBeforeViewLoaded else { return }
+        hasTimelineUpdateBeforeViewLoaded = false
+        openAddPlanIfRequested()
+    }
+
+    public override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        guard isClosingTimelineScreen else { return }
+        closeTimelineScreen()
+    }
+
+    /// Drops the pending timeline writes; when any were dropped, hides the window loader only if this screen showed its latest generation.
+    internal func closeTimelineScreen() {
+        let droppedWrites = viewModel.timelineScreenDidClose()
+        guard droppedWrites > 0 else { return }
+        DispatchQueue.main.async {
+            guard let ownGeneration = self.shownWindowLoaderGeneration else { return }
+            self.hideOwnWindowLoader(ownGeneration)
+        }
+    }
+
+    /// True when this disappearance removes the screen (dismissed or popped), not when something is presented over it.
+    private var isClosingTimelineScreen: Bool {
+        return isBeingDismissed
+            || isMovingFromParent
+            || navigationController?.isBeingDismissed == true
+            || navigationController?.isMovingFromParent == true
     }
 
     public override func setupViews() {
@@ -365,7 +425,10 @@ public class TRPTimelineItineraryVC: TRPBaseUIViewController {
         updateSavedPlansButton()
     }
 
-    internal func updatePOIPreviewCards() {
+    /// Rebuilds the map's preview cards from the view model. With `preservesExpansion` a collapsed card list that was
+    /// already showing stays collapsed; otherwise a non-empty list opens expanded.
+    internal func updatePOIPreviewCards(preservesExpansion: Bool = false) {
+        let keepsCollapsedCards = preservesExpansion && !mapDisplayItems.isEmpty && !isCollectionViewExpanded
         mapDisplayItems = viewModel.getOrderedItemsForMap()
 
         hasMultipleCitiesOnSelectedDay = viewModel.hasMultipleCities()
@@ -385,6 +448,12 @@ public class TRPTimelineItineraryVC: TRPBaseUIViewController {
             addPlanButtonBottomConstraint?.constant = -24
             mapFloatingButtonBottomToPreviewConstraint?.isActive = false
             mapFloatingButtonBottomToSafeAreaConstraint?.isActive = false
+            mapFloatingButtonBottomToAddPlanConstraint?.isActive = true
+        } else if keepsCollapsedCards {
+            poiPreviewBottomConstraint?.constant = collapsedOffset
+            addPlanButtonBottomConstraint?.constant = -84
+            mapFloatingButtonBottomToSafeAreaConstraint?.isActive = false
+            mapFloatingButtonBottomToPreviewConstraint?.isActive = false
             mapFloatingButtonBottomToAddPlanConstraint?.isActive = true
         } else {
             isCollectionViewExpanded = true
@@ -445,7 +514,9 @@ public class TRPTimelineItineraryVC: TRPBaseUIViewController {
     public func reload() {
         // routeCache is coordinate-based and preserved across reloads; only calculatedDistances is per-day.
         calculatedDistances.removeAll()
-        dayFilterView.configure(with: viewModel.getAvailableDates(), selectedDay: viewModel.selectedDayIndex)
+        dayFilterView.cityForDay = { [weak self] day in self?.viewModel.plannedCity(on: day) }
+        dayFilterDates = viewModel.getAvailableDates()
+        dayFilterView.configure(with: dayFilterDates, selectedDay: viewModel.selectedDayIndex)
 
         updateSavedPlansButton()
 
@@ -464,6 +535,40 @@ public class TRPTimelineItineraryVC: TRPBaseUIViewController {
         }
     }
 
+    /// Redraws a timeline the view model refreshed silently, keeping the selected day, the list scroll position, the map
+    /// camera, the card list state and any open sheet. Shows and hides no loader.
+    internal func reloadInPlace() {
+        calculatedDistances.removeAll()
+        reconcileConflictWarningDismissals()
+
+        let availableDates = viewModel.getAvailableDates()
+        if availableDates != dayFilterDates {
+            dayFilterDates = availableDates
+            dayFilterView.configure(with: availableDates, selectedDay: viewModel.selectedDayIndex)
+        }
+
+        updateSavedPlansButton()
+
+        let savedOffset = tableView.contentOffset
+        tableView.reloadData()
+        updateConflictWarningVisibility()
+        tableView.layoutIfNeeded()
+        let inset = tableView.adjustedContentInset
+        let maxOffsetY = max(-inset.top, tableView.contentSize.height - tableView.bounds.height + inset.bottom)
+        tableView.setContentOffset(CGPoint(x: savedOffset.x, y: min(max(savedOffset.y, -inset.top), maxOffsetY)), animated: false)
+
+        if viewModel.usesFlatTimeline {
+            requestFlatRoutes()
+        } else {
+            calculateRoutesForItinerarySegments()
+        }
+
+        if isShowingMap {
+            refreshMapInPlace()
+            updatePOIPreviewCards(preservesExpansion: true)
+        }
+    }
+
     /// Flat timeline: fetches legs for the day's chains not cached yet; every arrival re-renders
     /// the list and, when the map is up, its route.
     internal func requestFlatRoutes() {
@@ -478,10 +583,14 @@ public class TRPTimelineItineraryVC: TRPBaseUIViewController {
 
     /// Installs the conflict banner as `tableView.tableHeaderView` when the day has undismissed conflicts.
     internal func updateConflictWarningVisibility() {
-        let dayIndex = viewModel.selectedDayIndex
         let hasConflict = viewModel.hasConflictOnSelectedDay()
-        let dismissedForThisDay = (conflictWarningDismissedDayIndex == dayIndex)
-        let shouldShow = hasConflict && !dismissedForThisDay
+        var shouldShow = hasConflict
+        if hasConflict, let dayKey = viewModel.selectedDayKey() {
+            shouldShow = conflictWarningDismissals.shouldShowBanner(
+                dayKey: dayKey,
+                signature: viewModel.conflictSignatureOnSelectedDay()
+            )
+        }
 
         guard shouldShow else {
             tableView.tableHeaderView = nil
@@ -511,6 +620,18 @@ public class TRPTimelineItineraryVC: TRPBaseUIViewController {
         }
     }
 
+    internal func dismissConflictWarningForSelectedDay() {
+        if let dayKey = viewModel.selectedDayKey() {
+            conflictWarningDismissals.dismiss(dayKey: dayKey, signature: viewModel.conflictSignatureOnSelectedDay())
+        }
+        updateConflictWarningVisibility()
+    }
+
+    /// Forgets dismissals whose day no longer shows the conflict that was dismissed.
+    internal func reconcileConflictWarningDismissals() {
+        conflictWarningDismissals.reconcile(with: viewModel.conflictSignaturesByDay())
+    }
+
     internal func updateSavedPlansButton() {
         let hasFavorites = viewModel.hasFavoriteItems()
         let isMapViewActive = !mapContainerView.isHidden
@@ -527,9 +648,8 @@ public class TRPTimelineItineraryVC: TRPBaseUIViewController {
     public func updateTimeline(_ timeline: TRPTimeline) {
         routeCache.removeAll()
         calculatedDistances.removeAll()
-        // Reset banner dismissal — fresh data may surface conflicts dismissed for a prior state of the day.
-        conflictWarningDismissedDayIndex = nil
         viewModel.updateTimeline(timeline)
+        reconcileConflictWarningDismissals()
         reload()
     }
 

@@ -558,7 +558,7 @@ extension TRPTimelineModeUseCases: EditTimelineStepUseCase {
     
     public func executeEditStepHour(id: Int,
                                     startTime: String,
-                                    endTime: String,
+                                    endTime: String?,
                                     completion: ((Result<TRPTimelineStep, Error>) -> Void)?) {
         let onComplete = completion ?? { result in }
         sendShowLoader(true, type: .editStep)

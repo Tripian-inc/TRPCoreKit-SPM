@@ -96,7 +96,7 @@ public class TRPMergedTimelineItem {
     }
 
     /// Booked activity whose host has not assigned a time yet (same placeholder slot as a flexible activity).
-    /// Rendered as a pending time and excluded from conflict detection.
+    /// Labelled as flexible on the timeline and map cards and excluded from conflict detection.
     public var isBookedTimePending: Bool {
         return segmentType == .bookedActivity && hasPlaceholderTimeSlot
     }
@@ -134,12 +134,14 @@ public class TRPMergedTimelineItem {
         return TRPDateHelper.extractDateString(dateStr)
     }
 
-    /// Formatted time range string (e.g., "10:00 - 12:00")
+    /// Formatted time range string (e.g., "10:00 - 12:00"). An item whose end is unknown or on the same day and minute
+    /// as its start shows only its start ("09:30"), see `TRPUnknownDurationRule`. Nil while `isBookedTimePending`;
+    /// the presentation layer labels that state.
     public var timeRangeString: String? {
-        if isBookedTimePending { return TRPDateHelper.pendingTimeText }
+        if isBookedTimePending { return nil }
         let startStr = segment.additionalData?.startDatetime ?? segment.startDate
         let endStr = segment.additionalData?.endDatetime ?? segment.endDate
-        return TRPDateHelper.formatTimeRange(fromString: startStr, toString: endStr)
+        return TRPUnknownDurationRule.displayText(startDateTime: startStr, endDateTime: endStr)
     }
 
     // MARK: - Computed Properties (Location)
@@ -202,22 +204,20 @@ public class TRPMergedTimelineItem {
         return segment.additionalData?.childCount ?? segment.children
     }
 
-    /// Duration in minutes (from additionalData or calculated from start/end times)
+    /// Duration in minutes: `additionalData.duration` when positive, otherwise the wall-clock minutes from start to end
+    /// (unaffected by a DST change in between); nil when neither gives a positive value.
     public var duration: Double? {
-        // 1. First check additionalData.duration
         if let existingDuration = segment.additionalData?.duration, existingDuration > 0 {
             return existingDuration
         }
 
-        // 2. Calculate from startDatetime and endDatetime
         guard let startDate = startDate,
               let endDate = endDate else {
             return nil
         }
 
-        // Calculate difference in minutes
-        let minutes = endDate.timeIntervalSince(startDate) / 60.0
-        return minutes > 0 ? minutes : nil
+        let minutes = TRPDateHelper.wallClockMinutes(from: startDate, to: endDate)
+        return minutes > 0 ? Double(minutes) : nil
     }
 
     /// Price information (from additionalData)
@@ -284,8 +284,7 @@ public class TRPMergedTimelineItem {
     /// - Returns: true if item is on the target date
     public func isOnDate(_ date: Date) -> Bool {
         guard let itemDateStr = dateString else { return false }
-        let targetDateStr = TRPDateHelper.formatDateString(date)
-        return itemDateStr == targetDateStr
+        return itemDateStr == CityDayClock.dayKey(date)
     }
 
     /// Get all POIs from this item (for map display)

@@ -31,6 +31,9 @@ public class SavedPlansViewModel {
     public let availableDays: [Date]
     public let availableCities: [TRPCity]
 
+    /// The timeline whose sync chain holds the writes started from this screen.
+    internal weak var writeGate: TimelineWriteGating?
+
     // MARK: - Initialization
     public init(favouriteItems: [TRPSegmentFavoriteItem],
                 tripHash: String?,
@@ -143,6 +146,7 @@ public class SavedPlansViewModel {
     public func createAddPlanData(cityId: Int) -> AddPlanData {
         var planData = AddPlanData()
         planData.tripHash = tripHash
+        planData.writeGate = writeGate
         planData.availableDays = availableDays
         planData.selectedCity = availableCities.first(where: { $0.id == cityId }) ?? availableCities.first
         planData.selectedDay = availableDays.first

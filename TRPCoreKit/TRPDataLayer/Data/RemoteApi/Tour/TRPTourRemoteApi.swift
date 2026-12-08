@@ -12,6 +12,8 @@ import TRPFoundationKit
 
 public class TRPTourRemoteApi: TourRemoteApi {
 
+    /// Failure message of a product lookup whose response could not be mapped to a tour product.
+    static let productMappingFailureMessage = "Couldn't convert tour product data"
 
     public init() {}
 
@@ -232,7 +234,7 @@ public class TRPTourRemoteApi: TourRemoteApi {
                let product = TourMapper().map(info) {
                 completion(.success(product))
             } else {
-                completion(.failure(GeneralError.customMessage("Couldn't convert tour product data")))
+                completion(.failure(GeneralError.customMessage(Self.productMappingFailureMessage)))
             }
         }
     }

@@ -31,7 +31,10 @@ public class TRPTimelineRemoteApi: TimelineRemoteApi {
     
     public func createEditTimelineSegment(profile: TRPCreateEditTimelineSegmentProfile, completion: @escaping (TimelineResultStatus) -> Void) {
         
-        guard let timelineSettings = TimelineProfileMapper().makeTimelineSegmentSettings(editTimelineProfile: profile, tripHash: profile.tripHash) else { return }
+        guard let timelineSettings = TimelineProfileMapper().makeTimelineSegmentSettings(editTimelineProfile: profile, tripHash: profile.tripHash) else {
+            completion(.failure(GeneralError.customMessage(TimelineLocalizationKeys.localized(TimelineLocalizationKeys.errorSomethingWentWrong))))
+            return
+        }
         
         TRPRestKit().createEditTimelineSegment(segmentSettings: timelineSettings) { (result, error) in
             if let error = error {
@@ -47,16 +50,26 @@ public class TRPTimelineRemoteApi: TimelineRemoteApi {
         }
     }
     
+    /// TRPRestKit request behind `fetchTimeline`, injectable for tests.
+    var getTimeline: (String, @escaping TRPRestKit.CompletionHandler) -> Void = { tripHash, completion in
+        TRPRestKit().getTimeline(withHash: tripHash, completion: completion)
+    }
+
+    /// Fetches a timeline and completes at most once, never twice: the first TRPRestKit callback wins (offline with
+    /// a cached response TRPRestKit calls back with success, then failure), and a response that does not map to a
+    /// timeline fails with `TRPErrors.emptyDataOrParserError`.
     public func fetchTimeline(tripHash: String, completion: @escaping (TimelineResultValue) -> Void) {
-        TRPRestKit().getTimeline(withHash: tripHash) { (result, error) in
+        let complete = SingleCompletion(completion)
+        getTimeline(tripHash) { (result, error) in
             if let error = error {
-                completion(.failure(error))
+                complete(.failure(error))
                 return
             }
-            
-            if let result = result as? TRPTimelineModel, let converted = TimelineMapper().map(result) {
-                completion(.success(converted))
+            guard let result = result as? TRPTimelineModel, let converted = TimelineMapper().map(result) else {
+                complete(.failure(TRPErrors.emptyDataOrParserError))
+                return
             }
+            complete(.success(converted))
         }
     }
     

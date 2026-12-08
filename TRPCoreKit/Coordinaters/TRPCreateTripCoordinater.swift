@@ -796,6 +796,7 @@ extension TRPCreateTripCoordinater: StayAddressVCDelegate{
     fileprivate func getSelectAddressVC() -> StayAddressVC {
         let viewModel = StayAddressViewModel(boundarySW: loadedCity?.boundarySouthWest,
                                              boundaryNE: loadedCity?.boundaryNorthEast,
+                                             cityCenter: loadedCity?.coordinate,
                                              accommondation: stayAddress,
                                              meetingPoint: nexusTripMeetingPoint)
         let viewController = UIStoryboard.makeSelectStayAddressViewController() as StayAddressVC
@@ -808,6 +809,7 @@ extension TRPCreateTripCoordinater: StayAddressVCDelegate{
     private func openStayAddress(_ parentVC: UIViewController) {
         let viewModel = StayAddressViewModel(boundarySW: loadedCity?.boundarySouthWest,
                                              boundaryNE: loadedCity?.boundaryNorthEast,
+                                             cityCenter: loadedCity?.coordinate,
                                              accommondation: stayAddress,
                                              meetingPoint: nexusTripMeetingPoint)
         let viewController = UIStoryboard.makeSelectStayAddressViewController() as StayAddressVC

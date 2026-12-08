@@ -130,8 +130,9 @@ extension TRPTimelineItineraryVC {
     }
 
     /// Routes the day's located items in display order, one route per city, and draws the legs
-    /// (walking dashed, driving solid) in the route blue. Only when the host draws routes.
-    internal func drawRoutesForSelectedDay() {
+    /// (walking dashed, driving solid) in the route blue. Only when the host draws routes. With `showsLoader` false no
+    /// loader is shown, but one left up by a superseded draw is still hidden when this draw ends.
+    internal func drawRoutesForSelectedDay(showsLoader: Bool = true) {
         removeAllRoutesFromMap()
         guard TRPCoreKit.shared.provider.drawsRoutesOnMap else { return }
 
@@ -148,7 +149,10 @@ extension TRPTimelineItineraryVC {
         mapRouteGeneration += 1
         let generation = mapRouteGeneration
         var remaining = groups.count
-        showLoader(true)
+        if showsLoader {
+            showLoader(true)
+            isMapRouteLoaderShown = true
+        }
 
         for group in groups {
             viewModel.calculateStepRoutes(for: group.locations) { [weak self] routes in
@@ -160,7 +164,8 @@ extension TRPTimelineItineraryVC {
                 }
 
                 remaining -= 1
-                if remaining == 0 {
+                if remaining == 0, self.isMapRouteLoaderShown {
+                    self.isMapRouteLoaderShown = false
                     self.showLoader(false)
                 }
             }
@@ -399,6 +404,29 @@ extension TRPTimelineItineraryVC {
         removeAllRoutesFromMap()
 
         loadMapData()
+    }
+
+    /// Redraws markers and routes for the refreshed timeline, keeping the camera, the marker mode and the selected marker
+    /// when it still exists. Shows no loader.
+    internal func refreshMapInPlace() {
+        guard map != nil, hasLoadedInitialMapData else { return }
+
+        clearMapAnnotations()
+        removeAllRoutesFromMap()
+
+        let orderedItems = viewModel.getOrderedItemsForMap()
+        let liveItemIds = Set(orderedItems.map { $0.item.itemId })
+        selectedMarkerPoiIds = selectedMarkerPoiIds.intersection(liveItemIds)
+        guard !orderedItems.isEmpty else { return }
+
+        if viewModel.hasMultipleCities() && !isShowingStepMarkersInMultiCity {
+            addCityAnnotations()
+            addSelectedStepAnnotation(orderedItems: orderedItems)
+        } else {
+            addAnnotationsForOrderedItems(orderedItems)
+        }
+
+        drawRoutesForSelectedDay(showsLoader: false)
     }
 }
 

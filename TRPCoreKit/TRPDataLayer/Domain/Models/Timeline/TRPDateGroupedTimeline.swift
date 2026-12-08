@@ -72,7 +72,7 @@ public class TRPDateGroupedTimeline {
 
         // Sort dates and convert to Date objects
         availableDates = dateSet.sorted().compactMap { dateStr in
-            TRPDateHelper.parseDate(dateStr)
+            CityDayClock.tripDay(fromYMD: dateStr)
         }
     }
 
@@ -82,8 +82,7 @@ public class TRPDateGroupedTimeline {
     /// - Parameter date: Target date
     /// - Returns: Array of merged items for that date (preserves API order)
     public func items(for date: Date) -> [TRPMergedTimelineItem] {
-        let dateStr = TRPDateHelper.formatDateString(date)
-        return itemsByDate[dateStr] ?? []
+        return itemsByDate[CityDayClock.dayKey(date)] ?? []
     }
 
     /// Get items for a specific date string

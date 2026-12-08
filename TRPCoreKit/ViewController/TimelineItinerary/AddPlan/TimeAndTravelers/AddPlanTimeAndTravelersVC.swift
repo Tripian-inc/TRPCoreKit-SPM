@@ -26,9 +26,21 @@ public class AddPlanTimeAndTravelersVC: TRPBaseUIViewController, AddPlanChildVie
         return max(0, warningHeight - 8)
     }
 
+    /// Extra height when the "end time cleared" message shows under the time fields.
+    private var endTimeClearedExtraHeight: CGFloat {
+        guard !endTimeClearedStackView.isHidden else { return 0 }
+        let messageHeight = endTimeClearedStackView
+            .systemLayoutSizeFitting(
+                CGSize(width: view.bounds.width - 32, height: UIView.layoutFittingCompressedSize.height),
+                withHorizontalFittingPriority: .required,
+                verticalFittingPriority: .fittingSizeLevel
+            ).height
+        return max(0, messageHeight - 8)
+    }
+
     // MARK: - AddPlanChildViewController
     public var preferredContentHeight: CGFloat {
-        return baseContentHeight + endTimeWarningExtraHeight
+        return baseContentHeight + endTimeWarningExtraHeight + endTimeClearedExtraHeight
     }
 
     // MARK: - Properties
@@ -39,6 +51,9 @@ public class AddPlanTimeAndTravelersVC: TRPBaseUIViewController, AddPlanChildVie
 
     /// Midnight end-time picks are stored as 23:59 (so endTime > startTime / API sees end-of-day) but the field still shows "12:00 AM".
     private var endTimeShownAsMidnight = false
+
+    /// Set when a new start time invalidated and cleared the end time; drives the inline cleared message.
+    private var endTimeWasClearedByStart = false
 
     // MARK: - UI Components
 
@@ -128,8 +143,38 @@ public class AddPlanTimeAndTravelersVC: TRPBaseUIViewController, AddPlanChildVie
         return stack
     }()
 
+    private lazy var endTimeClearedIconView: UIImageView = {
+        let iv = UIImageView()
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        iv.image = TRPImageController().getImage(inFramework: "ic_warning", inApp: nil)?.withRenderingMode(.alwaysTemplate)
+        iv.tintColor = ColorSet.primary.uiColor
+        iv.contentMode = .scaleAspectFit
+        return iv
+    }()
+
+    private lazy var endTimeClearedLabel: UILabel = {
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.font = FontSet.montserratMedium.font(12)
+        label.textColor = ColorSet.primary.uiColor
+        label.numberOfLines = 0
+        label.text = AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.endTimeCleared)
+        return label
+    }()
+
+    private lazy var endTimeClearedStackView: UIStackView = {
+        let stack = UIStackView(arrangedSubviews: [endTimeClearedIconView, endTimeClearedLabel])
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .horizontal
+        stack.alignment = .top
+        stack.spacing = 6
+        stack.isHidden = true
+        return stack
+    }()
+
     private var travelersLabelTopWithoutWarning: NSLayoutConstraint!
     private var travelersLabelTopWithWarning: NSLayoutConstraint!
+    private var travelersLabelTopWithEndTimeCleared: NSLayoutConstraint!
     
     private lazy var travelersLabel: UILabel = {
         let label = UILabel()
@@ -189,7 +234,17 @@ public class AddPlanTimeAndTravelersVC: TRPBaseUIViewController, AddPlanChildVie
         super.viewWillAppear(animated)
 
         configureDayFilterView()
+        viewModel.alignTimesToSelectedDay()
         updateCityCenterIfNeeded()
+        updateUI()
+        containerVC?.updateContinueButtonState()
+    }
+
+    public override func willMove(toParent parent: UIViewController?) {
+        super.willMove(toParent: parent)
+        if parent == nil {
+            endTimeWasClearedByStart = false
+        }
     }
 
     public override func setupViews() {
@@ -205,6 +260,7 @@ public class AddPlanTimeAndTravelersVC: TRPBaseUIViewController, AddPlanChildVie
         view.addSubview(startTimeField)
         view.addSubview(endTimeField)
         view.addSubview(warningStackView)
+        view.addSubview(endTimeClearedStackView)
 
         view.addSubview(travelersLabel)
         view.addSubview(travelersContainer)
@@ -257,6 +313,13 @@ public class AddPlanTimeAndTravelersVC: TRPBaseUIViewController, AddPlanChildVie
             warningIconView.widthAnchor.constraint(equalToConstant: 16),
             warningIconView.heightAnchor.constraint(equalToConstant: 16),
 
+            endTimeClearedStackView.topAnchor.constraint(equalTo: startTimeField.bottomAnchor, constant: 8),
+            endTimeClearedStackView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            endTimeClearedStackView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+
+            endTimeClearedIconView.widthAnchor.constraint(equalToConstant: 16),
+            endTimeClearedIconView.heightAnchor.constraint(equalToConstant: 16),
+
             travelersLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             travelersLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
 
@@ -295,6 +358,9 @@ public class AddPlanTimeAndTravelersVC: TRPBaseUIViewController, AddPlanChildVie
         travelersLabelTopWithWarning = travelersLabel.topAnchor.constraint(
             equalTo: warningStackView.bottomAnchor, constant: 16
         )
+        travelersLabelTopWithEndTimeCleared = travelersLabel.topAnchor.constraint(
+            equalTo: endTimeClearedStackView.bottomAnchor, constant: 16
+        )
         travelersLabelTopWithoutWarning.isActive = true
     }
     
@@ -315,6 +381,7 @@ public class AddPlanTimeAndTravelersVC: TRPBaseUIViewController, AddPlanChildVie
 
         selectedDayIndex = viewModel.getSelectedDayIndex()
 
+        dayFilterView.cityForDay = { [weak self] day in self?.viewModel.plannedCity(on: day) }
         dayFilterView.configure(with: days, selectedDay: selectedDayIndex, mode: .addPlan)
     }
 
@@ -357,7 +424,8 @@ public class AddPlanTimeAndTravelersVC: TRPBaseUIViewController, AddPlanChildVie
         updateEndTimeValidationUI()
     }
 
-    /// Shows the warning row + error styling when both times are set and end is not strictly after start; refreshes sheet height.
+    /// Shows the warning row + error styling when both times are set and end is not strictly after start,
+    /// or the cleared-end message while a start-time change has left the end empty; refreshes sheet height.
     private func updateEndTimeValidationUI() {
         let startTime = viewModel.getStartTime()
         let endTime = viewModel.getEndTime()
@@ -367,14 +435,21 @@ public class AddPlanTimeAndTravelersVC: TRPBaseUIViewController, AddPlanChildVie
         } else {
             hasError = false
         }
+        let showsEndTimeCleared = !hasError && endTimeWasClearedByStart && startTime != nil && endTime == nil
 
         let wasHidden = warningStackView.isHidden
+        let clearedWasHidden = endTimeClearedStackView.isHidden
         endTimeField.setErrorState(hasError)
         warningStackView.isHidden = !hasError
-        travelersLabelTopWithoutWarning.isActive = !hasError
+        endTimeClearedStackView.isHidden = !showsEndTimeCleared
+        travelersLabelTopWithoutWarning.isActive = false
+        travelersLabelTopWithWarning.isActive = false
+        travelersLabelTopWithEndTimeCleared.isActive = false
         travelersLabelTopWithWarning.isActive = hasError
+        travelersLabelTopWithEndTimeCleared.isActive = showsEndTimeCleared
+        travelersLabelTopWithoutWarning.isActive = !hasError && !showsEndTimeCleared
 
-        if wasHidden != !hasError {
+        if wasHidden != !hasError || clearedWasHidden != !showsEndTimeCleared {
             containerVC?.notifyContentHeightChanged()
         }
     }
@@ -414,12 +489,19 @@ public class AddPlanTimeAndTravelersVC: TRPBaseUIViewController, AddPlanChildVie
     @objc private func startTimeButtonTapped() {
         editingStartTime = true
         let initialTime = viewModel.getStartTime() ?? viewModel.getDefaultInitialTime()
+        let minimumTime = viewModel.getMinimumStartTime()
         let picker = TRPSingleTimePickerViewController(
             title: AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.startTime),
             selectedDate: viewModel.getSelectedDay(),
-            minimumTime: viewModel.getMinimumStartTime(),
+            minimumTime: minimumTime,
             maximumTime: nil,
-            initialTime: initialTime
+            initialTime: initialTime,
+            hint: TimePickerHint.make(
+                city: viewModel.getSelectedCity(),
+                selectedDay: viewModel.getSelectedDay(),
+                hasTodayMinimum: minimumTime != nil
+            ),
+            cityTimeZone: TimePickerBounds.cityTimeZone(of: viewModel.getSelectedCity())
         )
         picker.delegate = self
         presentVCWithDynamicHeight(picker)
@@ -430,13 +512,20 @@ public class AddPlanTimeAndTravelersVC: TRPBaseUIViewController, AddPlanChildVie
         // Strict-minimum only when a start time exists: then the picker minimum IS the start and must not itself be confirmable (end > start).
         let hasStartTime = viewModel.getStartTime() != nil
         let initialTime = viewModel.getEndTime() ?? viewModel.getDefaultInitialEndTime()
+        let minimumTime = viewModel.getMinimumEndTime()
         let picker = TRPSingleTimePickerViewController(
             title: AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.endTime),
             selectedDate: viewModel.getSelectedDay(),
-            minimumTime: viewModel.getMinimumEndTime(),
+            minimumTime: minimumTime,
             maximumTime: nil,
             initialTime: initialTime,
-            strictMinimum: hasStartTime
+            strictMinimum: hasStartTime,
+            hint: TimePickerHint.make(
+                city: viewModel.getSelectedCity(),
+                selectedDay: viewModel.getSelectedDay(),
+                hasTodayMinimum: !hasStartTime && minimumTime != nil
+            ),
+            cityTimeZone: TimePickerBounds.cityTimeZone(of: viewModel.getSelectedCity())
         )
         picker.delegate = self
         presentVCWithDynamicHeight(picker)
@@ -458,20 +547,7 @@ public class AddPlanTimeAndTravelersVC: TRPBaseUIViewController, AddPlanChildVie
         guard let selectedDay = selectedDay else {
             return time
         }
-
-        let calendar = Calendar.current
-
-        let dateComponents = calendar.dateComponents([.year, .month, .day], from: selectedDay)
-        let timeComponents = calendar.dateComponents([.hour, .minute], from: time)
-
-        var combined = DateComponents()
-        combined.year = dateComponents.year
-        combined.month = dateComponents.month
-        combined.day = dateComponents.day
-        combined.hour = timeComponents.hour
-        combined.minute = timeComponents.minute
-
-        return calendar.date(from: combined) ?? time
+        return AddPlanTimeRangeRule.moving(time, to: selectedDay)
     }
 
     // MARK: - Public Methods
@@ -481,6 +557,7 @@ public class AddPlanTimeAndTravelersVC: TRPBaseUIViewController, AddPlanChildVie
         startTimeField.clear()
         endTimeField.clear()
         endTimeShownAsMidnight = false
+        endTimeWasClearedByStart = false
         selectedDayIndex = 0
         configureDayFilterView()
         updateUI()
@@ -499,8 +576,10 @@ extension AddPlanTimeAndTravelersVC: TRPSingleTimePickerDelegate {
             if let endTime = viewModel.getEndTime(), endTime <= combinedTime {
                 viewModel.setEndTime(nil)
                 endTimeShownAsMidnight = false
+                endTimeWasClearedByStart = true
             }
         } else {
+            endTimeWasClearedByStart = false
             let calendar = Calendar.current
             let components = calendar.dateComponents([.hour, .minute], from: combinedTime)
             if components.hour == 0, components.minute == 0,
@@ -527,9 +606,11 @@ extension AddPlanTimeAndTravelersVC: TRPTimelineDayFilterViewDelegate {
 
     public func dayFilterViewDidSelectDay(_ view: TRPTimelineDayFilterView, dayIndex: Int) {
         let days = viewModel.getAvailableDays()
-        guard dayIndex < days.count, !days[dayIndex].isPastDay() else { return }
+        guard dayIndex < days.count, !days[dayIndex].isPastDay(in: viewModel.plannedCity(on: days[dayIndex])) else { return }
         selectedDayIndex = dayIndex
         viewModel.selectDay(days[dayIndex])
         updateCityCenterIfNeeded()
+        updateUI()
+        containerVC?.updateContinueButtonState()
     }
 }

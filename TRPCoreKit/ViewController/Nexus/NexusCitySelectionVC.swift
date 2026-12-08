@@ -244,11 +244,13 @@ public class NexusCitySelectionVC: TRPBaseUIViewController {
     @objc private func backTapped() { onBack?() }
 
     @objc private func nextTapped() {
+        view.endEditing(true)
         guard let city = viewModel.selectedCity else { return }
         onNext?(city)
     }
 
     @objc private func pillTapped(_ sender: UIButton) {
+        view.endEditing(true)
         guard let city = viewModel.popularCities.first(where: { $0.id == sender.tag }) else { return }
         viewModel.select(city)
         refreshSelectionUI()

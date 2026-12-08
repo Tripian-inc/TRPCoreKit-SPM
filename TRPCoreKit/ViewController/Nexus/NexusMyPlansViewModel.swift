@@ -42,6 +42,13 @@ final class NexusMyPlansViewModel {
         }
     }
 
+    /// Shows trips the caller already fetched, without a request.
+    func showTrips(_ trips: [TRPTimeline]) {
+        self.trips = trips
+        delegate?.viewModel(hideLottie: .fullScreen)
+        delegate?.viewModel(dataLoaded: true)
+    }
+
     func loadTrips() {
         delegate?.viewModel(showLottie: .fullScreen, textMode: .defaultRotating)
         useCase.executeUpcomingTimeline { [weak self] result in

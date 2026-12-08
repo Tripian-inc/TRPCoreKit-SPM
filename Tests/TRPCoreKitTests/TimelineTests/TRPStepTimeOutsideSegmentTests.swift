@@ -10,6 +10,7 @@ final class TRPStepTimeOutsideSegmentTests: XCTestCase {
 
     private func makeViewModel() -> (TRPTimelineItineraryViewModel, RecordingTimelineRepository, RecordingStepRepository, StepTimeDelegateSpy) {
         let viewModel = TRPTimelineItineraryViewModel(timeline: TRPTimelineMockData.getMockTimeline())
+        viewModel.currentDate = { Date(timeIntervalSince1970: 1_764_547_200) }
         let recorder = CallRecorder()
         let repository = RecordingTimelineRepository(recorder: recorder)
         repository.fetchTimelineResult = .success(viewModel.timeline!)

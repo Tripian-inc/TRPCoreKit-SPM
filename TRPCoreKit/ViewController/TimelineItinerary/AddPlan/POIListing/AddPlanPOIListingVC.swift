@@ -308,7 +308,7 @@ extension AddPlanPOIListingVC: UITableViewDataSource, UITableViewDelegate {
         if viewModel.loadingStyle == .skeleton {
             cell.configureSkeleton()
         } else if let poi = viewModel.getPoiAt(index: indexPath.row) {
-            cell.configure(with: poi)
+            cell.configure(with: poi, isAdded: viewModel.isPlannedOnAnyDay(poi))
         }
 
         return cell
@@ -403,8 +403,13 @@ extension AddPlanPOIListingVC: AddPlanPOIListingViewModelDelegate {
     }
 
     public func segmentCreatedSuccessfully() {
+        segmentCreatedSuccessfully(on: viewModel.getSelectedDay())
+    }
+
+    /// `day` is the day the item was added to; the toast and the timeline return use it.
+    public func segmentCreatedSuccessfully(on day: Date?) {
         let activityName = pendingPoiName ?? ""
-        let selectedDay = viewModel.getSelectedDay()
+        let selectedDay = day
         TRPAnalytics.log(TRPAnalyticsEvent.stepAdded, [
             TRPAnalyticsParam.source: TRPAnalyticsScreen.poiListing,
             TRPAnalyticsParam.listingType: viewModel.categoryType.rawValue,
@@ -413,21 +418,34 @@ extension AddPlanPOIListingVC: AddPlanPOIListingViewModelDelegate {
             TRPAnalyticsParam.itemName: activityName,
             TRPAnalyticsParam.date: selectedDay?.toString(format: "yyyy-MM-dd")
         ])
+        tableView.reloadData()
         viewModel(hideLottie: .bottomSheet, completion: { [weak self] in
             guard let self = self else { return }
-            let dayLabel = selectedDay?.weekdayWithDayMonth() ?? ""
-            let template = AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.activityAddedToast)
-            let message = String(format: template, activityName, dayLabel)
+            let message = Self.addedToastMessage(activityName: activityName, day: selectedDay)
             TRPSuccessToast.show(over: self, message: message)
             self.pendingPoiName = nil
             self.onSegmentCreatedSilent?(selectedDay)
         })
     }
 
+    /// The "added to …" toast text for an item added on `day`.
+    static func addedToastMessage(activityName: String, day: Date?) -> String {
+        let dayLabel = day?.weekdayWithDayMonth() ?? ""
+        let template = AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.activityAddedToast)
+        return String(format: template, activityName, dayLabel)
+    }
+
+    /// Shows the failure only once the bottom-sheet loader is gone, so the alert attaches to this screen
+    /// instead of the dismissing loader.
     public override func viewModel(error: Error) {
-        // Tear down any in-flight bottom-sheet loader so it doesn't stack with the error alert.
-        viewModel(hideLottie: .bottomSheet)
         pendingPoiName = nil
+        let presentable = AddPlanFailureMessage.presentableError(for: error)
+        viewModel(hideLottie: .bottomSheet, completion: { [weak self] in
+            self?.presentFailure(presentable)
+        })
+    }
+
+    private func presentFailure(_ error: Error) {
         super.viewModel(error: error)
     }
 }
@@ -450,11 +468,26 @@ extension AddPlanPOIListingVC: POIListingCellDelegate {
             timeRangeVC.setSelectedDate(selectedDay)
         }
 
-        // City drives the IANA timezone for "today" / minimum-time, not the device.
         timeRangeVC.setSelectedCity(viewModel.planData.selectedCity)
         timeRangeVC.setOpeningHours(poi.hours)
+        if let dayPicker = makeDayPicker(for: poi) {
+            timeRangeVC.setDayPicker(dayPicker)
+        } else {
+            timeRangeVC.setScheduleWarningSource(viewModel.makeScheduleWarningSource(for: poi))
+        }
 
         timeRangeVC.show(from: self)
+    }
+
+    /// The Time sheet's day row for adding `poi`: all trip days, opening on the listing's day.
+    func makeDayPicker(for poi: TRPPoi) -> TRPTimeRangeDayPickerConfiguration? {
+        TRPTimeRangeDayPickerConfiguration(
+            days: viewModel.planData.availableDays,
+            initialDay: viewModel.planData.selectedDay,
+            cityForDay: { [weak viewModel] day in viewModel?.cityForDayPicker(on: day) },
+            isAlreadyPlanned: { [weak viewModel] day in viewModel?.isPlanned(poi, on: day) ?? false },
+            scheduleWarningSource: { [weak viewModel] day in viewModel?.makeScheduleWarningSource(for: poi, on: day) }
+        )
     }
 }
 
@@ -466,16 +499,24 @@ extension AddPlanPOIListingVC: TRPTimeRangeSelectionDelegate {
     }
 
     public func timeRangeSelected(fromDate: Date, toDate: Date) {
+        addPendingPoi(fromDate: fromDate, toDate: toDate, on: nil)
+    }
+
+    public func timeRangeSelected(fromDate: Date, toDate: Date, on day: Date) {
+        addPendingPoi(fromDate: fromDate, toDate: toDate, on: day)
+    }
+
+    /// Adds the POI the Time sheet was opened for; a nil `day` keeps the listing's day.
+    private func addPendingPoi(fromDate: Date, toDate: Date, on day: Date?) {
         guard let poi = pendingPoi else { return }
 
         pendingPoi = nil
         pendingPoiName = poi.name
 
-        // Loader stays up through the whole create + GetTimeline poll; success only fires after polling.
         let text = LoadingLocalizationKeys.localized(LoadingLocalizationKeys.addingToItinerary)
         viewModel(showLottie: .bottomSheet, textMode: .single(text))
 
-        viewModel.createManualPoiSegment(poi: poi, startTime: fromDate, endTime: toDate)
+        viewModel.createManualPoiSegment(poi: poi, startTime: fromDate, endTime: toDate, on: day)
     }
 }
 

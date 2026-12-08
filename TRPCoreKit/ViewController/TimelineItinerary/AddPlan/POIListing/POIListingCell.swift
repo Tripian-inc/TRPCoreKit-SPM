@@ -54,7 +54,21 @@ class POIListingCell: UITableViewCell {
         label.translatesAutoresizingMaskIntoConstraints = false
         label.font = FontSet.montserratSemiBold.font(16)
         label.textColor = ColorSet.fg.uiColor
-        label.numberOfLines = 2
+        label.numberOfLines = 3
+        label.lineBreakMode = .byTruncatingTail
+        return label
+    }()
+
+    private let addedTagLabel: TRPPaddingLabel = {
+        let label = TRPPaddingLabel(4, 4, 8, 8)
+        label.font = FontSet.montserratMedium.font(10)
+        label.textColor = ColorSet.fgGreen.uiColor
+        label.backgroundColor = ColorSet.bgGreen.uiColor
+        label.textAlignment = .center
+        label.layer.cornerRadius = 4
+        label.clipsToBounds = true
+        label.text = AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.listingAdded)
+        label.isHidden = true
         return label
     }()
 
@@ -151,6 +165,7 @@ class POIListingCell: UITableViewCell {
         ratingLabel.text = nil
         reviewCountLabel.text = nil
         ratingStackView.isHidden = false
+        addedTagLabel.isHidden = true
         stopSkeletonAnimation()
     }
 
@@ -168,6 +183,7 @@ class POIListingCell: UITableViewCell {
         containerView.addSubview(subtitleSkeletonView)
 
         contentStackView.addArrangedSubview(titleLabel)
+        contentStackView.addArrangedSubview(addedTagLabel)
         contentStackView.addArrangedSubview(ratingStackView)
 
         ratingStackView.addArrangedSubview(ratingLabel)
@@ -191,13 +207,14 @@ class POIListingCell: UITableViewCell {
 
             poiImageView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
             poiImageView.topAnchor.constraint(equalTo: containerView.topAnchor),
-            poiImageView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -16),
+            poiImageView.bottomAnchor.constraint(lessThanOrEqualTo: containerView.bottomAnchor, constant: -16),
             poiImageView.widthAnchor.constraint(equalToConstant: 80),
             poiImageView.heightAnchor.constraint(equalToConstant: 80),
 
             contentStackView.leadingAnchor.constraint(equalTo: poiImageView.trailingAnchor, constant: 16),
             contentStackView.trailingAnchor.constraint(equalTo: addButton.leadingAnchor),
             contentStackView.topAnchor.constraint(equalTo: poiImageView.topAnchor),
+            contentStackView.bottomAnchor.constraint(lessThanOrEqualTo: containerView.bottomAnchor, constant: -16),
 
             addButton.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
             addButton.topAnchor.constraint(equalTo: poiImageView.topAnchor),
@@ -225,11 +242,14 @@ class POIListingCell: UITableViewCell {
     }
 
     // MARK: - Configuration
-    func configure(with poi: TRPPoi) {
+    /// - Parameter isAdded: Shows the "Added" tag when the place is already planned on any trip day.
+    func configure(with poi: TRPPoi, isAdded: Bool = false) {
         exitSkeletonMode()
         self.poi = poi
 
         titleLabel.text = poi.name
+        addedTagLabel.text = AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.listingAdded)
+        addedTagLabel.isHidden = !isAdded
 
         let placeholderImage = TRPImageController().getImage(inFramework: "placeholder_poi", inApp: nil)
         if let imageUrl = poi.image?.url, let url = URL(string: imageUrl) {
@@ -275,6 +295,7 @@ class POIListingCell: UITableViewCell {
         titleLabel.isHidden = true
         ratingStackView.isHidden = true
         addButton.isHidden = true
+        addedTagLabel.isHidden = true
 
         imageSkeletonView.isHidden = false
         titleSkeletonView.isHidden = false

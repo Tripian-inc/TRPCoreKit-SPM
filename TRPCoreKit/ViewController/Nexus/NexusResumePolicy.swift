@@ -16,6 +16,9 @@ enum NexusResumePolicy {
         case recreate
         /// Stored timeline unreachable: create without touching the stored hash.
         case create
+        /// Stored timeline unreachable and the reused session's background login failed: end the open as a
+        /// failed login does, without creating a plan.
+        case loginFailed
     }
 
     struct DayRange: Equatable {
@@ -23,8 +26,13 @@ enum NexusResumePolicy {
         let end: Date
     }
 
-    static func decide(fetchResult: Result<TRPTimeline, Error>, itinerary: TRPItineraryWithActivities) -> Decision {
-        guard case .success(let timeline) = fetchResult else { return .create }
+    /// - Parameter backgroundLoginFailed: true when the open reused a session whose background login failed.
+    static func decide(fetchResult: Result<TRPTimeline, Error>,
+                       itinerary: TRPItineraryWithActivities,
+                       backgroundLoginFailed: Bool = false) -> Decision {
+        guard case .success(let timeline) = fetchResult else {
+            return backgroundLoginFailed ? .loginFailed : .create
+        }
         return timelineDatesOverlapItinerary(timeline, itinerary) ? .resume : .recreate
     }
 

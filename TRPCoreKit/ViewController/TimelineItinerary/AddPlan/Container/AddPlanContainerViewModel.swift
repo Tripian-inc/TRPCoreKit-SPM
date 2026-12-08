@@ -44,10 +44,10 @@ public class AddPlanContainerViewModel {
         // If selectedDayIndex points at a past day, jump forward so AddPlan never opens on an unplannable day.
         if selectedDayIndex < days.count {
             let candidate = days[selectedDayIndex]
-            if candidate.isPastDay() {
-                if let todayIdx = days.firstIndex(where: { $0.isToday() }) {
+            if candidate.isPastDay(in: plannedCity(on: candidate)) {
+                if let todayIdx = days.firstIndex(where: { $0.isToday(in: plannedCity(on: $0)) }) {
                     self.planData.selectedDay = days[todayIdx]
-                } else if let firstFuture = days.first(where: { !$0.isPastDay() }) {
+                } else if let firstFuture = days.first(where: { !$0.isPastDay(in: plannedCity(on: $0)) }) {
                     self.planData.selectedDay = firstFuture
                 } else {
                     self.planData.selectedDay = days.last
@@ -112,54 +112,14 @@ public class AddPlanContainerViewModel {
 
     // MARK: - Date-City Mapping
 
-    /// Returns (mapped: cities mapped to this date, other: remaining cities).
-    public func getCitiesForDate(_ date: Date) -> (mapped: [TRPCity], other: [TRPCity]) {
-        guard !destinationItems.isEmpty else {
-            return (mapped: [], other: availableCities)
-        }
-
-        let dateString = date.toString(format: "yyyy-MM-dd")
-
-        var mappedCityIds = Set<Int>()
-        for item in destinationItems {
-            guard let dates = item.dates, dates.contains(dateString) else { continue }
-
-            if let cityId = item.cityId, cityId > 0 {
-                mappedCityIds.insert(cityId)
-                continue
-            }
-
-            let coordinate = parseCoordinate(from: item.coordinate)
-            if let city = TRPCityCache.shared.getCityByCoordinate(coordinate) {
-                mappedCityIds.insert(city.id)
-            }
-        }
-
-        guard !mappedCityIds.isEmpty else {
-            return (mapped: [], other: availableCities)
-        }
-
-        var mapped: [TRPCity] = []
-        var other: [TRPCity] = []
-        for city in availableCities {
-            if mappedCityIds.contains(city.id) {
-                mapped.append(city)
-            } else {
-                other.append(city)
-            }
-        }
-
-        return (mapped: mapped, other: other)
+    /// The city whose clock decides whether `day` is past or today: the first city mapped to `day`, else the first trip city.
+    func plannedCity(on day: Date) -> TRPCity? {
+        return TripDayCityResolver.plannedCity(on: day, destinationItems: destinationItems, cities: availableCities)
     }
 
-    private func parseCoordinate(from coordinateString: String) -> TRPLocation {
-        let parts = coordinateString.components(separatedBy: ",")
-        guard parts.count >= 2,
-              let lat = Double(parts[0].trimmingCharacters(in: .whitespaces)),
-              let lon = Double(parts[1].trimmingCharacters(in: .whitespaces)) else {
-            return TRPLocation(lat: 0, lon: 0)
-        }
-        return TRPLocation(lat: lat, lon: lon)
+    /// Returns (mapped: cities mapped to this date, other: remaining cities).
+    public func getCitiesForDate(_ date: Date) -> (mapped: [TRPCity], other: [TRPCity]) {
+        return TripDayCityResolver.cities(on: date, destinationItems: destinationItems, cities: availableCities)
     }
 
     public func hasDateCityMapping() -> Bool {

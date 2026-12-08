@@ -25,13 +25,13 @@ extension TRPTimelineItineraryViewModel {
         guard !allDays.isEmpty else { return }
 
         let nonPast = allDays.enumerated().compactMap { (idx, date) -> (Int, Date)? in
-            return date.isPastDay() ? nil : (idx, date)
+            return date.isPastDay(in: plannedCity(on: date)) ? nil : (idx, date)
         }
         guard !nonPast.isEmpty else { return }
 
         var ordered: [Date] = []
         if selectedDayIndex >= 0, selectedDayIndex < allDays.count,
-           !allDays[selectedDayIndex].isPastDay() {
+           !allDays[selectedDayIndex].isPastDay(in: plannedCity(on: allDays[selectedDayIndex])) {
             ordered.append(allDays[selectedDayIndex])
         }
         for (idx, date) in nonPast where idx != selectedDayIndex {
@@ -67,7 +67,7 @@ extension TRPTimelineItineraryViewModel {
         }
 
         let items = targets.map { $0.activityId }
-        let dateString = AvailabilityCheckDateFormat.shared.string(from: date)
+        let dateString = CityDayClock.dayKey(date)
         // Slots carry a bare price; the currency is the one this request asks for, so it travels with the response.
         let requestCurrency = TRPClient.getCurrency()
 
@@ -92,9 +92,8 @@ extension TRPTimelineItineraryViewModel {
                 switch result {
                 case .success(let response):
                     self.applyResults(response, targets: targets, dateString: dateString, currency: requestCurrency)
-                    // cellData snapshots `isAvailabilityExpired` at build time, so rebuild it before the next reload().
                     self.processTimelineData()
-                    self.delegate?.timelineItineraryViewModel(didUpdateTimeline: true)
+                    self.delegate?.timelineItineraryViewModel(didSilentlyUpdateTimeline: true)
                 case .failure(let error):
                     Log.e("AvailabilityCheck: \(dateString) failed - \(error.localizedDescription)")
                 }
@@ -107,7 +106,7 @@ extension TRPTimelineItineraryViewModel {
 
     private func targetsForDay(_ date: Date) -> [AvailabilityTarget] {
         guard let timeline = self.timeline else { return [] }
-        let dateString = AvailabilityCheckDateFormat.shared.string(from: date)
+        let dateString = CityDayClock.dayKey(date)
         var targets: [AvailabilityTarget] = []
 
         // `tripProfile.segments` is the single source of truth; `timeline.segments` has a different order.
@@ -343,7 +342,7 @@ extension TRPTimelineItineraryViewModel {
         var planPrices: [Int: [Int: TRPSegmentActivityPrice]] = [:]  // planIndex -> stepIndex -> cached price
 
         for date in getDayDates() {
-            let dateString = AvailabilityCheckDateFormat.shared.string(from: date)
+            let dateString = CityDayClock.dayKey(date)
             for target in targetsForDay(date) {
                 let key = availabilityCacheKey(activityId: target.activityId,
                                                dateString: dateString,
@@ -437,22 +436,4 @@ private struct AvailabilityTarget {
     let activityId: String
     let expectedHHmm: String?
     let isFlexible: Bool
-}
-
-/// Shared `yyyy-MM-dd` formatter (recreating DateFormatters is expensive).
-private final class AvailabilityCheckDateFormat {
-    static let shared = AvailabilityCheckDateFormat()
-    private let formatter: DateFormatter
-
-    private init() {
-        let f = DateFormatter()
-        f.calendar = Calendar(identifier: .gregorian)
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd"
-        self.formatter = f
-    }
-
-    func string(from date: Date) -> String {
-        return formatter.string(from: date)
-    }
 }

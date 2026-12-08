@@ -34,7 +34,7 @@ final class TRPTimelineStartingPointCell: UITableViewCell {
         label.translatesAutoresizingMaskIntoConstraints = false
         label.font = FontSet.montserratMedium.font(14)
         label.textColor = ColorSet.primaryText.uiColor
-        label.numberOfLines = 1
+        label.numberOfLines = 2
         label.lineBreakMode = .byTruncatingTail
         return label
     }()

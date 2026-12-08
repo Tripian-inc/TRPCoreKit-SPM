@@ -84,7 +84,7 @@ extension TRPTimelineItineraryVC: TRPTimelineActivityCellDelegate {
             confirmTitle: TimelineLocalizationKeys.localized(TimelineLocalizationKeys.remove),
             cancelTitle: CommonLocalizationKeys.localized(CommonLocalizationKeys.cancel),
             btnConfirmAction: { [weak self] in
-                self?.viewModel.removeSegment(segment)
+                self?.removeSegmentByUser(segment)
             }
         )
     }
@@ -92,14 +92,11 @@ extension TRPTimelineItineraryVC: TRPTimelineActivityCellDelegate {
     func activityCellDidTapChangeTime(_ cell: TRPTimelineActivityCell, segment: TRPTimelineSegment) {
         var planData = AddPlanData()
         planData.tripHash = viewModel.getTripHash()
+        planData.writeGate = viewModel
         planData.availableDays = viewModel.getDayDates()
-        planData.selectedCity = segment.city
         planData.travelers = segment.adults
-
-        if let startDateStr = segment.startDate,
-           let date = parseSegmentDateTime(startDateStr) {
-            planData.selectedDay = date
-        }
+        planData.selectedDay = viewModel.tripDay(ofDateTime: segment.startDate)
+        planData.selectedCity = viewModel.timeReferenceCity(preferred: segment.city, on: planData.selectedDay)
 
         planData.segmentIndex = viewModel.getSegmentIndex(for: segment)
 
@@ -119,7 +116,7 @@ extension TRPTimelineItineraryVC: TRPTimelineActivityCellDelegate {
 
         // Confirm is shown by the sheet; here we just run the removal.
         timeSelectionVC.onRemoveFromPlan = { [weak self] in
-            self?.viewModel.removeSegment(segment)
+            self?.removeSegmentByUser(segment)
         }
 
         presentVCWithDynamicHeight(timeSelectionVC, prefersGrabberVisible: true, isDimmed: true)
@@ -152,16 +149,12 @@ extension TRPTimelineItineraryVC: TRPTimelineManualPoiCellDelegate {
         let timeRangeVC = TRPTimeRangeSelectionViewController()
         timeRangeVC.delegate = self
 
-        // City drives the min-time gate / default time in the city's IANA timezone, not the device's.
-        timeRangeVC.setSelectedCity(segment.city)
+        applyEditedItemClock(to: timeRangeVC, savedDateTime: segment.startDate, preferredCity: segment.city)
 
         // Parse with `parseStepDateTime` (LOCAL) so the displayed HH:mm matches the stored value — the picker formats device-local.
         // `parseSegmentDateTime` stays UTC because it also feeds `resolveReservationDate`.
-        if let startDateStr = segment.startDate,
-           let endDateStr = segment.endDate,
-           let startDate = parseStepDateTime(startDateStr),
-           let endDate = parseStepDateTime(endDateStr) {
-            timeRangeVC.setInitialTimes(from: startDate, to: endDate)
+        if let startDate = segment.startDate.flatMap(parseStepDateTime) {
+            timeRangeVC.setInitialSavedTimes(from: startDate, to: segment.endDate.flatMap(parseStepDateTime))
             timeRangeVC.setOpeningHours(poi?.hours, on: startDate)
         }
 
@@ -205,7 +198,7 @@ extension TRPTimelineItineraryVC: TRPTimelineManualPoiCellDelegate {
             confirmTitle: TimelineLocalizationKeys.localized(TimelineLocalizationKeys.remove),
             cancelTitle: CommonLocalizationKeys.localized(CommonLocalizationKeys.cancel),
             btnConfirmAction: { [weak self] in
-                self?.viewModel.removeSegment(segment)
+                self?.removeSegmentByUser(segment)
             }
         )
     }
@@ -249,7 +242,7 @@ extension TRPTimelineItineraryVC: TRPTimelineRecommendationsCellDelegate {
             confirmTitle: TimelineLocalizationKeys.localized(TimelineLocalizationKeys.remove),
             cancelTitle: CommonLocalizationKeys.localized(CommonLocalizationKeys.cancel),
             btnConfirmAction: { [weak self] in
-                self?.viewModel.removeSegment(segment)
+                self?.removeSegmentByUser(segment)
             }
         )
     }
@@ -341,19 +334,16 @@ extension TRPTimelineItineraryVC {
     private func openActivityTimeSelection(for step: TRPTimelineStep) {
         var planData = AddPlanData()
         planData.tripHash = viewModel.getTripHash()
+        planData.writeGate = viewModel
         planData.availableDays = viewModel.getDayDates()
         planData.travelers = 1
 
-        if let poi = step.poi {
-            planData.selectedCity = viewModel.getCities().first { $0.id == poi.cityId }
-        }
-
-        if let startDateTimes = step.startDateTimes,
-           let date = parseStepDateTime(startDateTimes) {
-            planData.selectedDay = date
-        }
+        planData.selectedDay = viewModel.tripDay(ofDateTime: step.startDateTimes)
+        planData.selectedCity = viewModel.timeReferenceCity(preferred: viewModel.tripCity(withId: step.poi?.cityId),
+                                                            on: planData.selectedDay)
 
         let timeSelectionVC = AddPlanTimeSelectionVC(step: step, planData: planData)
+        timeSelectionVC.stepTimeSubmitter = viewModel
 
         // Sheet keeps its inline loader through the host refresh; dismiss after.
         timeSelectionVC.onStepUpdated = { [weak self, weak timeSelectionVC] in
@@ -367,7 +357,7 @@ extension TRPTimelineItineraryVC {
 
         // Confirm is shown by the sheet; here we just run the removal.
         timeSelectionVC.onRemoveFromPlan = { [weak self] in
-            self?.viewModel.removeStep(step)
+            self?.removeStepByUser(step)
         }
 
         presentVCWithDynamicHeight(timeSelectionVC, prefersGrabberVisible: true, isDimmed: true)
@@ -380,21 +370,29 @@ extension TRPTimelineItineraryVC {
         let timeRangeVC = TRPTimeRangeSelectionViewController()
         timeRangeVC.delegate = self
 
-        // City drives the min-time gate / default time in the city's IANA timezone.
-        if let cityId = step.poi?.cityId,
-           let city = viewModel.getCities().first(where: { $0.id == cityId }) {
-            timeRangeVC.setSelectedCity(city)
-        }
+        applyEditedItemClock(to: timeRangeVC,
+                             savedDateTime: step.startDateTimes,
+                             preferredCity: viewModel.tripCity(withId: step.poi?.cityId))
 
-        if let startDateTimes = step.startDateTimes,
-           let endDateTimes = step.endDateTimes,
-           let startDate = parseStepDateTime(startDateTimes),
-           let endDate = parseStepDateTime(endDateTimes) {
-            timeRangeVC.setInitialTimes(from: startDate, to: endDate)
+        if let startDate = step.startDateTimes.flatMap(parseStepDateTime) {
+            timeRangeVC.setInitialSavedTimes(from: startDate, to: step.endDateTimes.flatMap(parseStepDateTime))
             timeRangeVC.setOpeningHours(step.poi?.hours, on: startDate)
         }
 
         timeRangeVC.show(from: self)
+    }
+
+    /// Gives a change-time sheet the edited item's trip day, the city whose clock times it and its saved start,
+    /// so the sheet's minimum start and past-start rejection apply.
+    internal func applyEditedItemClock(to sheet: TRPTimeRangeSelectionViewController,
+                                       savedDateTime: String?,
+                                       preferredCity: TRPCity?) {
+        let day = viewModel.tripDay(ofDateTime: savedDateTime)
+        sheet.setSelectedCity(viewModel.timeReferenceCity(preferred: preferredCity, on: day))
+        sheet.setSavedStartMinute(EditedItemStartRule.savedStartMinute(of: savedDateTime))
+        if let day = day {
+            sheet.setSelectedDate(day)
+        }
     }
 
     /// Parses step datetime in LOCAL timezone (avoids UTC shift in the picker). Supports formats with and without seconds.
@@ -411,13 +409,33 @@ extension TRPTimelineItineraryVC {
         return dateFormatter.date(from: dateTimeString)
     }
 
+    /// Removes a step the user deleted and confirms it with a toast once the timeline has refreshed.
+    internal func removeStepByUser(_ step: TRPTimelineStep) {
+        viewModel.removeStep(step) { [weak self] result in
+            guard case .success = result else { return }
+            self?.showItemRemovedToast()
+        }
+    }
+
+    /// Removes a segment the user deleted and confirms it with a toast once the timeline has refreshed.
+    internal func removeSegmentByUser(_ segment: TRPTimelineSegment) {
+        viewModel.removeSegment(segment) { [weak self] result in
+            guard case .success = result else { return }
+            self?.showItemRemovedToast()
+        }
+    }
+
+    private func showItemRemovedToast() {
+        TRPSuccessToast.show(over: self, message: AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.itemRemovedToast))
+    }
+
     internal func handleStepRemoval(_ step: TRPTimelineStep) {
         showConfirmAlert(
             title: TimelineLocalizationKeys.localized(TimelineLocalizationKeys.removeStepTitle),
             message: TimelineLocalizationKeys.localized(TimelineLocalizationKeys.removeStepMessage),
             confirmTitle: TimelineLocalizationKeys.localized(TimelineLocalizationKeys.remove),
             btnConfirmAction: { [weak self] in
-                self?.viewModel.removeStep(step)
+                self?.removeStepByUser(step)
             }
         )
     }
@@ -544,6 +562,7 @@ extension TRPTimelineItineraryVC: TRPTimelineSavedPlansButtonDelegate {
             availableDays: availableDays,
             availableCities: availableCities
         )
+        savedPlansViewModel.writeGate = viewModel
 
         let savedPlansVC = SavedPlansVC(viewModel: savedPlansViewModel)
 
@@ -563,6 +582,15 @@ extension TRPTimelineItineraryVC: TRPTimelineSavedPlansButtonDelegate {
 extension TRPTimelineItineraryVC: TRPTimeRangeSelectionDelegate {
 
     func timeRangeSelected(fromTime: String, toTime: String) {
+        applyEditedTimes(startTime: fromTime, endTime: toTime)
+    }
+
+    func timeStartSelected(fromTime: String) {
+        applyEditedTimes(startTime: fromTime, endTime: nil)
+    }
+
+    /// Sends the edited times of the segment or step being edited; a nil `endTime` updates its start alone.
+    private func applyEditedTimes(startTime fromTime: String, endTime toTime: String?) {
         if let segment = segmentBeingEdited {
             viewModel.updateSegmentTime(segment: segment, startTime: fromTime, endTime: toTime) { [weak self] result in
                 guard let self = self else { return }

@@ -277,25 +277,7 @@ extension TRPTimelineItineraryViewModel {
     public func calculateRoute(for locations: [TRPLocation],
                                profile: TRPRouteCalculator.DirectionProfile = .walking,
                                completion: @escaping (Route?, Error?) -> Void) {
-        guard locations.count > 1 else {
-            completion(nil, nil)
-            return
-        }
-
-        guard let accessToken = TRPApiKeyController.getKey(TRPApiKeys.mglMapboxAccessToken) else {
-            completion(nil, NSError(domain: "MapBox", code: -1, userInfo: [NSLocalizedDescriptionKey: "MapBox access token not found"]))
-            return
-        }
-
-        let calculator = TRPRouteCalculator(providerApiKey: accessToken, wayPoints: locations, dailyPlanId: 0, profile: profile)
-        // Retain calculator to prevent deallocation during the async operation.
-        activeRouteCalculators.append(calculator)
-        calculator.calculateRoute { [weak self] route, error, _, _ in
-            DispatchQueue.main.async {
-                self?.activeRouteCalculators.removeAll { $0 === calculator }
-                completion(route, error)
-            }
-        }
+        routeRequester.requestRoute(for: locations, profile: profile, completion: completion)
     }
 
     /// Routes each consecutive pair in `locations`: every pair is walked first, and pairs whose walking
@@ -303,36 +285,12 @@ extension TRPTimelineItineraryViewModel {
     /// Completes on the main thread with one entry per pair (`legs[i]` is `locations[i]` → `locations[i+1]`),
     /// or nil when the walking request fails.
     func calculateStepRoutes(for locations: [TRPLocation], completion: @escaping ([TRPStepRouteInfo]?) -> Void) {
-        calculateRoute(for: locations, profile: .walking) { [weak self] walkingRoute, _ in
-            guard let self = self, let walkingLegs = walkingRoute?.legs else {
-                completion(nil)
-                return
-            }
-
-            let needsDriving = walkingLegs.contains { $0.distance >= TRPStepRouteInfo.walkingThresholdMeters }
-            guard needsDriving else {
-                completion(walkingLegs.map { TRPStepRouteInfo(leg: $0, isWalking: true) })
-                return
-            }
-
-            self.calculateRoute(for: locations, profile: .automobile) { drivingRoute, _ in
-                let routes = walkingLegs.enumerated().map { index, walkingLeg -> TRPStepRouteInfo in
-                    guard walkingLeg.distance >= TRPStepRouteInfo.walkingThresholdMeters else {
-                        return TRPStepRouteInfo(leg: walkingLeg, isWalking: true)
-                    }
-                    guard let drivingLeg = drivingRoute?.legs[safe: index] else {
-                        return TRPStepRouteInfo.estimatedDriving(from: walkingLeg)
-                    }
-                    return TRPStepRouteInfo(leg: drivingLeg, isWalking: false)
-                }
-                completion(routes)
-            }
-        }
+        routeRequester.calculateStepRoutes(for: locations, completion: completion)
     }
 
     /// Cancel all active route calculations (e.g. when switching days).
     public func cancelActiveRouteCalculations() {
-        activeRouteCalculators.removeAll()
+        routeRequester.cancelAll()
     }
 
     // MARK: - Segment Route Calculation

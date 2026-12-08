@@ -367,7 +367,7 @@ extension AddPlanActivityListingVC: UITableViewDataSource, UITableViewDelegate {
         cell.delegate = self
 
         if let tour = viewModel.getTourAt(index: indexPath.row) {
-            cell.configure(with: tour)
+            cell.configure(with: tour, isAdded: viewModel.isPlannedOnAnyDay(tour))
         }
 
         let isLastCell = indexPath.row == viewModel.getActivities().count - 1
@@ -498,7 +498,7 @@ extension AddPlanActivityListingVC: AddPlanActivityListingViewModelDelegate {
 
             let presentAlert = {
                 self.tableView.reloadData()
-                EvrAlertView.showAlert(contentText: error.localizedDescription, type: .error)
+                EvrAlertView.showAlert(contentText: AddPlanFailureMessage.displayText(for: error), type: .error)
             }
 
             if let presentation = self.currentLottiePresentation {
@@ -665,10 +665,15 @@ extension AddPlanActivityListingVC: ActivityCardCellDelegate {
     func activityCardCellDidTapAdd(_ cell: ActivityCardCell, tour: TRPTourProduct) {
         let timeSelectionVC = AddPlanTimeSelectionVC(tour: tour,
                                                      planData: viewModel.planData,
-                                                     plannedActivityIdsByDay: viewModel.plannedActivityIdsByDay())
+                                                     plannedActivityIdsByDay: viewModel.plannedActivityIdsByDay(),
+                                                     plannedTimeSlotsByDay: viewModel.plannedTimeSlotsByDay())
 
         timeSelectionVC.onTimeSelected = { [weak self] selectedDate, selectedTimeSlot in
             print("Selected date: \(selectedDate), time: \(selectedTimeSlot.time)")
+        }
+
+        timeSelectionVC.onTimeSlotScheduled = { [weak self] slot, day in
+            self?.viewModel.markTimeSlotAdded(slot, on: day)
         }
 
         let activityName = tour.name
@@ -676,6 +681,7 @@ extension AddPlanActivityListingVC: ActivityCardCellDelegate {
             guard let self = self else { return }
 
             self.viewModel.markActivityAdded(tour, on: selectedDay)
+            self.tableView.reloadData()
 
             let dayLabel = selectedDay?.weekdayWithDayMonth() ?? ""
             let template = AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.activityAddedToast)

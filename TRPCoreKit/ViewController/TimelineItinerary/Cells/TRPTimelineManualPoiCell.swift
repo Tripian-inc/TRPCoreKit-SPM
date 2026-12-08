@@ -302,49 +302,6 @@ class TRPTimelineManualPoiCell: UITableViewCell {
         removeButton.setPastDayDisabled(false, originalTint: ColorSet.primary.uiColor)
     }
 
-    // MARK: - Configuration
-    func configure(with segment: TRPTimelineSegment, poi: TRPPoi?, order: Int = 1) {
-        self.segment = segment
-        self.poi = poi
-
-        titleLabel.text = poi?.name ?? segment.title ?? ""
-
-        if let startDate = segment.startDate, let endDate = segment.endDate {
-            let startTime = formatTime(from: startDate)
-            let endTime = formatTime(from: endDate)
-            timeBadgeView.configure(order: order, startTime: startTime, endTime: endTime)
-        }
-
-        if let imageUrl = poi?.image?.url {
-            poiImageView.sd_setImage(with: URL(string: imageUrl), placeholderImage: nil)
-        } else {
-            poiImageView.image = nil
-        }
-
-        ratingStackView.isHidden = true
-//        if let rating = poi?.rating {
-//            ratingLabel.text = String(format: "%.1f", rating).replacingOccurrences(of: ".", with: ",")
-//            ratingStackView.isHidden = false
-//
-//            if let ratingCount = poi?.ratingCount {
-//                let opinionsText = AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.opinions)
-//                reviewLabel.text = "\(ratingCount.formattedWithSeparator) \(opinionsText)"
-//            } else {
-//                reviewLabel.text = ""
-//            }
-//        } else {
-//            ratingStackView.isHidden = true
-//        }
-
-        if let firstCategory = poi?.categories.first {
-            categoryLabel.text = firstCategory.name
-            categoryBadge.isHidden = false
-        } else {
-            categoryLabel.text = TimelineLocalizationKeys.localized(TimelineLocalizationKeys.pointOfInterest)
-            categoryBadge.isHidden = false
-        }
-    }
-
     // MARK: - Configuration with Pre-computed Data
 
     func configure(with cellData: ManualPoiCellData) {
@@ -353,13 +310,9 @@ class TRPTimelineManualPoiCell: UITableViewCell {
 
         titleLabel.text = cellData.title
 
-        let timeParts = cellData.timeRange.components(separatedBy: " - ")
-        let startTime = timeParts.first ?? ""
-        let endTime = timeParts.count > 1 ? timeParts[1] : ""
         timeBadgeView.configure(
             order: cellData.order,
-            startTime: startTime,
-            endTime: endTime,
+            timeText: cellData.timeRange,
             hasConflict: cellData.hasConflict,
             showTimeOverlapText: cellData.showTimeOverlapText,
             isOutsideOpeningHours: cellData.isOutsideOpeningHours
@@ -393,16 +346,6 @@ class TRPTimelineManualPoiCell: UITableViewCell {
             categoryLabel.text = TimelineLocalizationKeys.localized(TimelineLocalizationKeys.pointOfInterest)
             categoryBadge.isHidden = false
         }
-    }
-
-    private func formatTime(from dateString: String) -> String {
-        let date = Date.fromString(dateString, format: "yyyy-MM-dd HH:mm:ss")
-                   ?? Date.fromString(dateString, format: "yyyy-MM-dd HH:mm")
-
-        guard let validDate = date else {
-            return ""
-        }
-        return validDate.toString(format: "HH:mm") ?? ""
     }
 
     // MARK: - Actions

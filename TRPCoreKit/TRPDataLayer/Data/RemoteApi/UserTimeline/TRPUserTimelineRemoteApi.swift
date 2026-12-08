@@ -25,16 +25,26 @@ final public class TRPUserTimelineRemoteApi: UserTimelineRemoteApi {
         }
     }
     
+    /// TRPRestKit request behind `fetchTimeline(from:)`, injectable for tests.
+    var getUpcomingTimelines: (String, @escaping TRPRestKit.CompletionHandlerWithPagination) -> Void = { from, completion in
+        TRPRestKit().userTimelines(from: from, completion: completion)
+    }
+
+    /// Fetches the timelines starting from `from` and completes at most once, never twice: the first TRPRestKit
+    /// callback wins (a single request, no paging), and a response that is not a timeline list fails with
+    /// `TRPErrors.emptyDataOrParserError`.
     public func fetchTimeline(from: String, completion: @escaping (UserTimelineResultsValue) -> Void) {
-        TRPRestKit().userTimelines(from: from) { (result, error, pagination) in
+        let complete = SingleCompletion(completion)
+        getUpcomingTimelines(from) { (result, error, _) in
             if let error = error {
-                completion(.failure(error))
+                complete(.failure(error))
                 return
             }
-            if let result = result as? [TRPTimelineModel] {
-                let converted = TimelineMapper().map(result)
-                completion(.success(converted))
+            guard let result = result as? [TRPTimelineModel] else {
+                complete(.failure(TRPErrors.emptyDataOrParserError))
+                return
             }
+            complete(.success(TimelineMapper().map(result)))
         }
     }
     

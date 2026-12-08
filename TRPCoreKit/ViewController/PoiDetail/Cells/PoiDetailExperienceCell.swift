@@ -136,7 +136,7 @@ extension PoiDetailExperienceCell: UICollectionViewDelegate, UICollectionViewDat
         cell.bestSeller.isHidden = true
         
         if let price = model.price {
-            cell.priceLabel.text = TRPCurrencyHelper.formatPrice(price, currency: model.currency ?? "USD")
+            cell.priceLabel.text = TRPCurrencyHelper.formatPrice(price, currency: TRPCurrencyHelper.displayCurrency(model.currency, legacyDefault: "USD"))
         } else {
             cell.priceLabel.text = ""
         }

@@ -206,7 +206,7 @@ public class TRPTimelineFromItineraryViewModel {
 
         case .failure(let error):
             delegate?.viewModel(showPreloader: false)
-            delegate?.viewModel(error: error)
+            delegate?.viewModel(error: AddPlanFailureMessage.presentableError(for: error))
         }
     }
     

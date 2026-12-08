@@ -135,6 +135,9 @@ public class TRPLottieLoadingVC: UIViewController {
     private var animationCenterYConstraint: NSLayoutConstraint?
     private var animationTopConstraint: NSLayoutConstraint?
 
+    private var isHideDeferred = false
+    private var deferredHideCompletion: (() -> Void)?
+
     // MARK: - Lifecycle
 
     public override func viewDidLoad() {
@@ -151,6 +154,11 @@ public class TRPLottieLoadingVC: UIViewController {
         if case .rotating(let texts) = textMode, texts.count > 1 {
             startTextRotation()
         }
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        performDeferredHideIfNeeded()
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
@@ -352,7 +360,39 @@ public class TRPLottieLoadingVC: UIViewController {
     }
 
     /// Dismisses the loading view controller; `completion` runs right away when it is not presented.
+    /// A hide requested while the sheet is still being presented is deferred until the presentation finishes.
     public func hide(completion: (() -> Void)? = nil) {
+        guard presentingViewController != nil else {
+            completion?()
+            return
+        }
+        guard !isBeingPresented else {
+            deferHideUntilPresented(completion: completion)
+            return
+        }
+        dismiss(animated: true, completion: completion)
+    }
+
+    private func deferHideUntilPresented(completion: (() -> Void)?) {
+        let earlierCompletion = deferredHideCompletion
+        deferredHideCompletion = {
+            earlierCompletion?()
+            completion?()
+        }
+        isHideDeferred = true
+        transitionCoordinator?.animate(alongsideTransition: nil) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.performDeferredHideIfNeeded()
+            }
+        }
+    }
+
+    /// Runs a hide that was requested during the presentation; does nothing when none is pending.
+    func performDeferredHideIfNeeded() {
+        guard isHideDeferred else { return }
+        isHideDeferred = false
+        let completion = deferredHideCompletion
+        deferredHideCompletion = nil
         guard presentingViewController != nil else {
             completion?()
             return
@@ -366,17 +406,28 @@ public class TRPLottieLoadingVC: UIViewController {
     /// callers reuse this one VC instead of constructing a fresh one per screen.
     public static let shared = TRPLottieLoadingVC()
 
+    private var windowOverlayGeneration = LoaderOverlayGeneration()
+
     /// Show as a full-screen overlay attached to the key window. Idempotent: calling
     /// while already visible with the SAME `textMode` is a no-op for the rotation
     /// state — the in-flight rotation keeps its timing instead of restarting at
     /// index 0 every time the caller re-shows the loader. The text state is only
     /// reset when the loader is freshly attached or the text mode actually changes.
-    public func showOnWindow(textMode: LottieLoadingTextMode = .defaultRotating) {
-        guard let window = UIApplication.currentUIWindow() else { return }
+    /// Returns the overlay generation this show owns, or nil when there is no window to attach to.
+    @discardableResult
+    public func showOnWindow(textMode: LottieLoadingTextMode = .defaultRotating) -> Int? {
+        guard let window = UIApplication.currentUIWindow() else { return nil }
         loadViewIfNeeded()
 
         let wasAlreadyAttached = (view.superview === window)
         let textModeChanged = !Self.textModesEqual(self.textMode, textMode)
+        windowOverlayGeneration.advance()
+        NexusPerfTrace.mark("splash loader shown", once: true)
+        if wasAlreadyAttached {
+            NexusPerfTrace.mark("loader reshown while attached gen=\(windowOverlayGeneration.current)")
+            view.layer.removeAllAnimations()
+            view.alpha = 1
+        }
 
         // Only reset the rotation cursor when we actually need to — either the loader
         // is being shown for the first time, or the caller wants a different text
@@ -405,6 +456,7 @@ public class TRPLottieLoadingVC: UIViewController {
            case .rotating(let texts) = textMode, texts.count > 1 {
             startTextRotation()
         }
+        return windowOverlayGeneration.current
     }
 
     /// Value-equality between two text modes — used by `showOnWindow` to detect when
@@ -429,12 +481,19 @@ public class TRPLottieLoadingVC: UIViewController {
             return
         }
 
+        let hideGeneration = windowOverlayGeneration.current
         let cleanup: () -> Void = { [weak self] in
             guard let self = self else { completion?(); return }
+            guard self.windowOverlayGeneration.isCurrent(hideGeneration) else {
+                NexusPerfTrace.mark("loader hide superseded gen=\(hideGeneration) current=\(self.windowOverlayGeneration.current)")
+                completion?()
+                return
+            }
             self.stopAnimation()
             self.stopTextRotation()
             self.view.removeFromSuperview()
             self.view.alpha = 1   // reset for next show
+            NexusPerfTrace.mark("loader hidden", once: true)
             completion?()
         }
 
@@ -445,6 +504,15 @@ public class TRPLottieLoadingVC: UIViewController {
         } else {
             cleanup()
         }
+    }
+
+    /// Hides the window overlay only while `generation` is still its latest show, so a screen never closes an overlay a later screen showed.
+    func hideFromWindow(onlyGeneration generation: Int, animated: Bool = true, completion: (() -> Void)? = nil) {
+        guard view.superview != nil, windowOverlayGeneration.isCurrent(generation) else {
+            completion?()
+            return
+        }
+        hideFromWindow(animated: animated, completion: completion)
     }
 
     // MARK: - Embed in host view (child VC)
@@ -539,5 +607,18 @@ extension TRPLottieLoadingVC: DynamicHeightPresentable {
             let estimatedTextHeight: CGFloat = 50
             return baseHeight + spacing + estimatedTextHeight
         }
+    }
+}
+
+/// Counts window-overlay shows so a fade-out started before a newer show does not remove the overlay.
+struct LoaderOverlayGeneration {
+    private(set) var current = 0
+
+    mutating func advance() {
+        current &+= 1
+    }
+
+    func isCurrent(_ generation: Int) -> Bool {
+        generation == current
     }
 }

@@ -76,6 +76,16 @@ public enum TripianProvider {
         }
     }
 
+    /// Whether prices render as the locale-independent "<CODE> <body>" format of
+    /// `TRPNexusPriceFormatter` instead of the device-locale currency format.
+    public var usesCurrencyCodePriceFormat: Bool {
+        switch self {
+        case .civitatis:    return false
+        case .nexus:        return true
+        case .getYourGuide: return false
+        }
+    }
+
     public func activityDetailId(fromRaw rawId: String) -> String {
         switch self {
         case .civitatis, .getYourGuide:

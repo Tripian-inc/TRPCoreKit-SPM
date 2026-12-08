@@ -198,15 +198,12 @@ public class AddPlanCategorySelectionVC: TRPBaseUIViewController, AddPlanChildVi
     }
     
     private func updateCategoryButtonStyle(_ button: UIButton, isSelected: Bool) {
-        if isSelected {
-            button.backgroundColor = .white
-            button.layer.borderColor = ColorSet.fg.uiColor.cgColor
-            button.layer.borderWidth = 2
-        } else {
-            button.backgroundColor = .white
-            button.layer.borderColor = ColorSet.neutral200.uiColor.cgColor
-            button.layer.borderWidth = 1
-        }
+        AddPlanSelectableCardStyle.apply(
+            to: button,
+            isSelected: isSelected,
+            selectedBorderWidth: 2,
+            unselectedBorderColor: ColorSet.neutral200.uiColor
+        )
     }
     
     // MARK: - Actions

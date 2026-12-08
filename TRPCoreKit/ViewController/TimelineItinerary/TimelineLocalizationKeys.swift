@@ -127,7 +127,7 @@ public struct TimelineLocalizationKeys {
         errorGenerationFailed: "Failed to generate your itinerary. Please try again.",
         errorTimeout: "Request timed out. Please try again.",
         mapMainView: "Main View",
-        timeOverlap: "Time Overlap",
+        timeOverlap: "Time overlap",
         conflictWarning: "Some of your planned activities overlap. Please review the timing to resolve any conflicts.",
         notAvailable: "Not available",
         flexibleEntryTitle: "Flexible entry",

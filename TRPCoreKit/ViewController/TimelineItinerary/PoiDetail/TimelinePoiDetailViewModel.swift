@@ -444,8 +444,8 @@ extension TimelinePoiDetailViewModel {
     private func fetchProducts(offset: Int) {
         var parameters = TourParameters()
         parameters.poiId = poi.id
-        parameters.date = tripStartDate.map { PoiDetailDateFormat.shared.string(from: $0) }
-        parameters.dateTo = tripEndDate.map { PoiDetailDateFormat.shared.string(from: $0) }
+        parameters.date = tripStartDate.map(CityDayClock.dayKey)
+        parameters.dateTo = tripEndDate.map(CityDayClock.dayKey)
         parameters.limit = Self.productsPageSize
         parameters.offset = offset
         parameters.currency = TRPClient.getCurrency()
@@ -475,23 +475,5 @@ extension TimelinePoiDetailViewModel {
         }
 
         delegate?.poiDetailProductsDidLoad()
-    }
-}
-
-/// Shared `yyyy-MM-dd` formatter (recreating DateFormatters is expensive).
-private final class PoiDetailDateFormat {
-    static let shared = PoiDetailDateFormat()
-    private let formatter: DateFormatter
-
-    private init() {
-        let f = DateFormatter()
-        f.calendar = Calendar(identifier: .gregorian)
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd"
-        self.formatter = f
-    }
-
-    func string(from date: Date) -> String {
-        return formatter.string(from: date)
     }
 }

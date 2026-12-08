@@ -160,9 +160,10 @@ extension TRPTimelineItineraryViewModel {
         let itemIndex: Int
         let stepIndex: Int?
 
+        /// Adjacent ranges (12:00–13:00 and 13:00–14:00) do not overlap; points follow `TRPUnknownDurationRule.overlaps`.
         func overlaps(with other: TimeRangeInfo) -> Bool {
-            // Adjacent times (12:00–13:00 and 13:00–14:00) do NOT overlap.
-            return startTime < other.endTime && other.startTime < endTime
+            return TRPUnknownDurationRule.overlaps(start: startTime, end: endTime,
+                                                   otherStart: other.startTime, otherEnd: other.endTime)
         }
     }
 
@@ -241,7 +242,16 @@ extension TRPTimelineItineraryViewModel {
     /// A 24h/48h ticket's duration is a validity window, not an occupancy block — including it
     /// would flag every other item on the day as overlapping.
     private func spansFullDayOrLonger(start: Date, end: Date) -> Bool {
-        return end.timeIntervalSince(start) >= 24 * 60 * 60
+        return TRPDateHelper.wallClockMinutes(from: start, to: end) >= AddPlanScheduleChecker.maximumCheckableMinutes
+    }
+
+    /// The range an item occupies in the overlap rule: a point at `start` when the end is missing
+    /// (see `TRPUnknownDurationRule`), nil without a start or for a full-day-or-longer span.
+    private func checkableRange(start: Date?, end: Date?) -> (start: Date, end: Date)? {
+        guard let start = start else { return nil }
+        let end = TRPUnknownDurationRule.submittedEnd(start: start, end: end)
+        guard !spansFullDayOrLonger(start: start, end: end) else { return nil }
+        return (start, end)
     }
 
     /// Excludes flexible reserved activities and full-day-or-longer spans; `.bookedActivity` participates but with text suppressed.
@@ -252,43 +262,113 @@ extension TRPTimelineItineraryViewModel {
             switch item.segmentType {
             case .bookedActivity:
                 if item.isBookedTimePending { break }
-                guard let startDate = item.startDate, let endDate = item.endDate,
-                      !spansFullDayOrLonger(start: startDate, end: endDate) else { break }
-                timeRanges.append(TimeRangeInfo(startTime: startDate, endTime: endDate,
+                guard let range = checkableRange(start: item.startDate, end: item.endDate) else { break }
+                timeRanges.append(TimeRangeInfo(startTime: range.start, endTime: range.end,
                                                 itemIndex: itemIndex, stepIndex: nil))
 
             case .reservedActivity:
                 // Skip flexible activities — 00:00/23:59 placeholders would falsely overlap everything.
                 if item.isFlexibleActivity { break }
-                guard let startDate = item.startDate, let endDate = item.endDate,
-                      !spansFullDayOrLonger(start: startDate, end: endDate) else { break }
-                timeRanges.append(TimeRangeInfo(startTime: startDate, endTime: endDate,
+                guard let range = checkableRange(start: item.startDate, end: item.endDate) else { break }
+                timeRanges.append(TimeRangeInfo(startTime: range.start, endTime: range.end,
                                                 itemIndex: itemIndex, stepIndex: nil))
 
             case .manualPoi:
-                guard let startDate = item.startDate, let endDate = item.endDate,
-                      !spansFullDayOrLonger(start: startDate, end: endDate) else { break }
-                timeRanges.append(TimeRangeInfo(startTime: startDate, endTime: endDate,
+                guard let range = checkableRange(start: item.startDate, end: item.endDate) else { break }
+                timeRanges.append(TimeRangeInfo(startTime: range.start, endTime: range.end,
                                                 itemIndex: itemIndex, stepIndex: nil))
 
             case .itinerary:
                 guard let plan = item.plan else { break }
                 for (stepIndex, step) in plan.steps.enumerated() {
                     // Use TRPDateHelper (local timezone) so step times match item.startDate/endDate; Date.fromString (UTC) causes timezone-shifted false overlaps.
-                    guard let startStr = step.startDateTimes,
-                          let endStr = step.endDateTimes,
-                          let startDate = TRPDateHelper.parseDateTime(startStr),
-                          let endDate = TRPDateHelper.parseDateTime(endStr),
-                          !spansFullDayOrLonger(start: startDate, end: endDate) else {
+                    guard let range = checkableRange(start: TRPDateHelper.parseDateTime(step.startDateTimes),
+                                                     end: TRPDateHelper.parseDateTime(step.endDateTimes)) else {
                         continue
                     }
-                    timeRanges.append(TimeRangeInfo(startTime: startDate, endTime: endDate,
+                    timeRanges.append(TimeRangeInfo(startTime: range.start, endTime: range.end,
                                                     itemIndex: itemIndex, stepIndex: stepIndex))
                 }
             }
         }
 
         return timeRanges
+    }
+
+    /// "yyyy-MM-dd" → the day's timed items, built from the same ranges the timeline overlap rule
+    /// (`collectTimeRanges`) uses, plus the AddPlan-added slots the timeline has not reloaded yet.
+    /// Threaded into the AddPlan flow for the add-time schedule check.
+    internal func plannedTimeSlotsByDay() -> [String: [PlannedTimeSlot]] {
+        guard let mergedTimeline = mergedTimeline else { return addPlanAddedTimeSlots.merged(into: [:]) }
+
+        var slotsByDay: [String: [PlannedTimeSlot]] = [:]
+        for date in allTripDates {
+            let items = mergedTimeline.items(for: date)
+            let slots = collectTimeRanges(from: items).map { plannedTimeSlot(for: $0, in: items) }
+            guard !slots.isEmpty else { continue }
+            slotsByDay[CityDayClock.dayKey(date), default: []].append(contentsOf: slots)
+        }
+        return addPlanAddedTimeSlots.merged(into: slotsByDay)
+    }
+
+    /// "yyyy-MM-dd" key of the selected day, used to remember per-day banner dismissals.
+    internal func selectedDayKey() -> String? {
+        guard selectedDayIndex >= 0, selectedDayIndex < allTripDates.count else { return nil }
+        return CityDayClock.dayKey(allTripDates[selectedDayIndex])
+    }
+
+    /// Ids and times of the ranges the overlap rule flags on the selected day.
+    internal func conflictSignatureOnSelectedDay() -> TRPTimelineConflictSignature {
+        guard let mergedTimeline = mergedTimeline,
+              selectedDayIndex >= 0, selectedDayIndex < allTripDates.count else { return [] }
+        return conflictSignature(for: mergedTimeline.items(for: allTripDates[selectedDayIndex]))
+    }
+
+    /// "yyyy-MM-dd" → conflict signature for every trip day that has an overlap.
+    internal func conflictSignaturesByDay() -> [String: TRPTimelineConflictSignature] {
+        guard let mergedTimeline = mergedTimeline else { return [:] }
+        var signatures: [String: TRPTimelineConflictSignature] = [:]
+        for date in allTripDates {
+            let signature = conflictSignature(for: mergedTimeline.items(for: date))
+            guard !signature.isEmpty else { continue }
+            signatures[CityDayClock.dayKey(date), default: []].formUnion(signature)
+        }
+        return signatures
+    }
+
+    private func conflictSignature(for items: [TRPMergedTimelineItem]) -> TRPTimelineConflictSignature {
+        let timeRanges = collectTimeRanges(from: items)
+        var signature: TRPTimelineConflictSignature = []
+        for group in buildConflictGroups(timeRanges: timeRanges) {
+            for rangeIndex in group.timeRangeIndices {
+                let slot = plannedTimeSlot(for: timeRanges[rangeIndex], in: items)
+                signature.insert(TRPTimelineConflictEntry(id: slot.id, start: slot.start, end: slot.end))
+            }
+        }
+        return signature
+    }
+
+    private func plannedTimeSlot(for range: TimeRangeInfo, in items: [TRPMergedTimelineItem]) -> PlannedTimeSlot {
+        let item = items[range.itemIndex]
+
+        if let stepIndex = range.stepIndex, let step = item.plan?.steps[safe: stepIndex] {
+            return PlannedTimeSlot(id: "step_\(step.id)",
+                                   title: step.poi?.name ?? item.title ?? "",
+                                   start: range.startTime,
+                                   end: range.endTime,
+                                   coordinate: usableCoordinate(step.poi?.coordinate))
+        }
+
+        return PlannedTimeSlot(id: item.uniqueId,
+                               title: item.title ?? "",
+                               start: range.startTime,
+                               end: range.endTime,
+                               coordinate: item.isNoLocation ? nil : usableCoordinate(item.coordinate))
+    }
+
+    private func usableCoordinate(_ coordinate: TRPLocation?) -> TRPLocation? {
+        guard let coordinate = coordinate, !coordinate.isMissingOrZero else { return nil }
+        return coordinate
     }
 
     private func resetConflictFlags(items: [TRPMergedTimelineItem]) {
@@ -460,28 +540,18 @@ extension TRPTimelineItineraryViewModel {
 
         guard let minStr = minDateString, let maxStr = maxDateString else { return nil }
 
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyy-MM-dd"
-        dateFormatter.timeZone = TimeZone.current
-
-        guard let startDate = dateFormatter.date(from: minStr),
-              let endDate = dateFormatter.date(from: maxStr) else { return nil }
+        guard let startDate = CityDayClock.tripDay(fromYMD: minStr),
+              let endDate = CityDayClock.tripDay(fromYMD: maxStr) else { return nil }
 
         return (startDate: startDate, endDate: endDate)
     }
 
-    /// First-load index: today if in range, 0 if before the trip, last index if after, 0 if empty.
+    /// First-load index on the planned city's clock: today if in range, 0 if before the trip,
+    /// last index if after, 0 if empty.
     internal func computeInitialSelectedDayIndex() -> Int {
-        guard !allTripDates.isEmpty else { return 0 }
-        let today = Date()
-        let calendar = Calendar.current
-        if let idx = allTripDates.firstIndex(where: { calendar.isDate($0, inSameDayAs: today) }) {
-            return idx
+        CityDayClock.initialDayIndex(of: allTripDates, now: currentDate()) { day in
+            plannedCity(on: day)?.resolvedTimezone() ?? .current
         }
-        if let first = allTripDates.first, today < first {
-            return 0
-        }
-        return allTripDates.count - 1
     }
 
     /// All dates from trip start to end (inclusive), for the day filter.

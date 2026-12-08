@@ -33,7 +33,10 @@ public class TRPBaseUIViewController: UIViewController {
     private var preEmbedPrefersGrabberVisible: Bool?
 
     private var isPopupOnView = false
-    
+
+    /// Window overlay generation of this screen's latest `.fullScreen` Lottie show; nil until it shows one on a window.
+    internal var shownWindowLoaderGeneration: Int?
+
     public var applyButton: UIButton = {
         let btn = UIButton()
         btn.setTitle("Apply", for: .normal)
@@ -248,7 +251,9 @@ extension TRPBaseUIViewController:  ViewModelDelegate {
             guard let self = self else { completion?(); return }
             switch presentation {
             case .fullScreen:
-                TRPLottieLoadingVC.shared.showOnWindow(textMode: textMode)
+                if let generation = TRPLottieLoadingVC.shared.showOnWindow(textMode: textMode) {
+                    self.shownWindowLoaderGeneration = generation
+                }
                 completion?()
             case .bottomSheet:
                 self.activeLottieBottomSheet = TRPLottieLoadingVC.showAsSheet(

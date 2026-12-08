@@ -55,12 +55,17 @@ public class AddPlanSelectDayViewModel {
         containerViewModel?.planData.selectedCity = city
     }
     
+    /// The city whose clock decides whether `day` is past or today.
+    func plannedCity(on day: Date) -> TRPCity? {
+        return containerViewModel?.plannedCity(on: day)
+    }
+
     public func clearSelection() {
         if let days = containerViewModel?.getAvailableDays(), !days.isEmpty {
             // Past days are non-selectable in AddPlan; default to today, then first non-past, then last.
-            if let today = days.first(where: { $0.isToday() }) {
+            if let today = days.first(where: { $0.isToday(in: plannedCity(on: $0)) }) {
                 containerViewModel?.planData.selectedDay = today
-            } else if let firstFuture = days.first(where: { !$0.isPastDay() }) {
+            } else if let firstFuture = days.first(where: { !$0.isPastDay(in: plannedCity(on: $0)) }) {
                 containerViewModel?.planData.selectedDay = firstFuture
             } else {
                 containerViewModel?.planData.selectedDay = days.last

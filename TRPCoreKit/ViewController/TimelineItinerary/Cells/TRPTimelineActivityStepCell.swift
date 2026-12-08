@@ -161,6 +161,7 @@ class TRPTimelineActivityStepCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         resetTextAndBorderDefaults()
+        timeBadgeView.reset()
         reservationButton.isHidden = false
     }
 
@@ -183,9 +184,10 @@ class TRPTimelineActivityStepCell: UITableViewCell {
             return
         }
 
-        if let startTime = step.getStartTime(), let endTime = step.getEndTime() {
-            timeBadgeView.configure(order: order, startTime: startTime, endTime: endTime)
-        }
+        timeBadgeView.configure(
+            order: order,
+            timeText: TRPUnknownDurationRule.displayText(startDateTime: step.startDateTimes, endDateTime: step.endDateTimes) ?? ""
+        )
 
         titleLabel.text = poi.name
 

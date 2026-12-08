@@ -20,6 +20,8 @@ struct TRPStepRouteInfo {
     let distance: Float
     /// Minutes.
     let time: Int
+    /// Unrounded travel duration in seconds.
+    let travelSeconds: TimeInterval
     let isWalking: Bool
     /// Leg shape for drawing on the map; the straight line between the endpoints when the leg has no steps.
     let shape: [CLLocationCoordinate2D]
@@ -28,6 +30,7 @@ struct TRPStepRouteInfo {
         let readable = ReadableDistance.calculate(distance: Float(leg.distance), time: leg.expectedTravelTime)
         self.distance = readable.distance
         self.time = readable.time
+        self.travelSeconds = leg.expectedTravelTime
         self.isWalking = isWalking
         self.shape = TRPStepRouteInfo.shape(of: leg)
     }
@@ -36,12 +39,13 @@ struct TRPStepRouteInfo {
     static func estimatedDriving(from walkingLeg: RouteLeg) -> TRPStepRouteInfo {
         let seconds = walkingLeg.distance / 1000 * drivingMinutesPerKm * 60
         let readable = ReadableDistance.calculate(distance: Float(walkingLeg.distance), time: seconds)
-        return TRPStepRouteInfo(distance: readable.distance, time: readable.time, isWalking: false, shape: shape(of: walkingLeg))
+        return TRPStepRouteInfo(distance: readable.distance, time: readable.time, travelSeconds: seconds, isWalking: false, shape: shape(of: walkingLeg))
     }
 
-    private init(distance: Float, time: Int, isWalking: Bool, shape: [CLLocationCoordinate2D]) {
+    private init(distance: Float, time: Int, travelSeconds: TimeInterval, isWalking: Bool, shape: [CLLocationCoordinate2D]) {
         self.distance = distance
         self.time = time
+        self.travelSeconds = travelSeconds
         self.isWalking = isWalking
         self.shape = shape
     }

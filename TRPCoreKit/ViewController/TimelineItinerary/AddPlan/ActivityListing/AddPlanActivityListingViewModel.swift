@@ -70,12 +70,20 @@ public class AddPlanActivityListingViewModel {
     /// "yyyy-MM-dd" → activity ids that day already holds; forwarded to the time-selection sheet.
     private var activityIdsByDay: [String: [String]]
 
+    /// "yyyy-MM-dd" → the day's timed items; forwarded to the time-selection sheet for the schedule check.
+    private var timeSlotsByDay: [String: [PlannedTimeSlot]]
+
+    /// Receives every slot added here so add screens opened later from the same timeline see it.
+    public var addedTimeSlots: AddPlanAddedTimeSlots?
+
     // MARK: - Initialization
     public init(planData: AddPlanData,
                 activityIdsByDay: [String: [String]] = [:],
+                timeSlotsByDay: [String: [PlannedTimeSlot]] = [:],
                 tourUseCases: TRPTourUseCases? = nil) {
         self.planData = planData
         self.activityIdsByDay = activityIdsByDay
+        self.timeSlotsByDay = timeSlotsByDay
         self.tourUseCases = tourUseCases ?? TRPTourUseCases()
 
         if let cityId = planData.selectedCity?.id {
@@ -277,6 +285,11 @@ public class AddPlanActivityListingViewModel {
         return activityIdsByDay
     }
 
+    /// True when `tour` is already planned on any trip day; drives the listing's "Added" tag.
+    public func isPlannedOnAnyDay(_ tour: TRPTourProduct) -> Bool {
+        return AddPlanListingAddedMatcher.isActivityPlanned(productId: tour.productId, in: activityIdsByDay)
+    }
+
     /// Records a day just taken by `tour` so re-opening the sheet reflects it without a timeline round-trip.
     public func markActivityAdded(_ tour: TRPTourProduct, on day: Date?) {
         guard let day = day else { return }
@@ -286,10 +299,23 @@ public class AddPlanActivityListingViewModel {
             providerId: tour.productId.trp_parsedProviderId() ?? TRPActivityIdFormat.defaultProviderId,
             cityId: tour.cityId > 0 ? tour.cityId : nil
         )
-        let dayKey = TRPDateHelper.formatDateString(day)
+        let dayKey = CityDayClock.dayKey(day)
 
         guard !(activityIdsByDay[dayKey]?.contains(id) ?? false) else { return }
         activityIdsByDay[dayKey, default: []].append(id)
+    }
+
+    /// The day's timed items the time-selection sheet checks a new activity against.
+    public func plannedTimeSlotsByDay() -> [String: [PlannedTimeSlot]] {
+        return timeSlotsByDay
+    }
+
+    /// Records the time range just taken on `day` so the next schedule check sees it without a timeline round-trip.
+    public func markTimeSlotAdded(_ slot: PlannedTimeSlot?, on day: Date?) {
+        guard let slot = slot, let day = day else { return }
+        let dayKey = CityDayClock.dayKey(day)
+        timeSlotsByDay[dayKey, default: []].append(slot)
+        addedTimeSlots?.record(slot, dayKey: dayKey)
     }
 
     // MARK: - Search Logic
@@ -307,11 +333,8 @@ public class AddPlanActivityListingViewModel {
     }
 
     private func buildSearchParameters() -> TourParameters {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-
         // Both bounds collapse to the single picked day so the server only returns what's bookable then.
-        let selectedDayString = planData.selectedDay.map { formatter.string(from: $0) }
+        let selectedDayString = planData.selectedDay.map(CityDayClock.dayKey)
 
         var params = TourParameters()
         params.date = selectedDayString

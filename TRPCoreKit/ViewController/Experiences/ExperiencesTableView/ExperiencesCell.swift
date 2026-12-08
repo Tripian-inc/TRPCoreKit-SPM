@@ -102,7 +102,7 @@ extension ExperiencesCell: UICollectionViewDelegate, UICollectionViewDataSource,
         
         // TODO: Currency should come from model when GYGTour has currency field
         if let price = model.price?.values?.amount {
-            cell.priceLabel.text = TRPCurrencyHelper.formatPrice(price, currency: "USD")
+            cell.priceLabel.text = TRPCurrencyHelper.formatPrice(price, currency: TRPCurrencyHelper.displayCurrency(nil, legacyDefault: "USD"))
         } else {
             cell.priceLabel.text = ""
         }

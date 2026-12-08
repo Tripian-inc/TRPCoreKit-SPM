@@ -12,18 +12,8 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
 
     // MARK: - DynamicHeightPresentable
     public var preferredContentHeight: CGFloat {
-        // Step edit mode hides the day filter (step locked to its own day), so its chrome is shorter.
-        let chrome: CGFloat
-        if viewModel?.isStepEditMode == true {
-            chrome = 56 + 24 + 24
-        } else {
-            // ...+ "Add to day" label top (25) + label (16) + gap (16) above the day filter.
-            chrome = 56 + 25 + 16 + 16 + 48 + 24 + 24
-        }
-        // `safeAreaInsets` is 0 before the view is in a window; fall back to 34pt and refine post-layout.
-        let safeAreaBottom = view.safeAreaInsets.bottom > 0 ? view.safeAreaInsets.bottom : 34
-        // SavedPlans / change-time stacks a Remove button (48) + 12 spacing under the primary button.
-        let bottom: CGFloat = 16 + 52 + (showsRemoveButton ? 60 : 0) + safeAreaBottom
+        let removeButtonBlock = showsRemoveButton ? Self.actionButtonSpacing + Self.actionButtonHeight : 0
+        let bottom: CGFloat = 16 + Self.actionButtonHeight + removeButtonBlock + bottomSafeAreaInset
 
         let allDaysUnavailable = viewModel?.allDaysUnavailable() == true
         let isFlexible = !allDaysUnavailable && viewModel?.isSelectedDayFlexible() == true
@@ -34,6 +24,14 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
         let labelFont = FontSet.montserratMedium.font(14)
         let cardLabelMaxWidth = max(0, availableWidth - 92)
 
+        let dayNoticeContribution: CGFloat
+        if !allDaysUnavailable, let noticeText = viewModel?.dayNoticeText() {
+            let noticeLabelHeight = Self.textHeight(for: noticeText, font: labelFont, maxWidth: cardLabelMaxWidth)
+            dayNoticeContribution = 16 + max(20, noticeLabelHeight) + 16 + 16
+        } else {
+            dayNoticeContribution = 0
+        }
+
         let middle: CGFloat
         if allDaysUnavailable {
             let bannerText = viewModel?.unavailableBannerText() ?? ""
@@ -41,7 +39,6 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
             let bannerHeight = 16 + max(20, bannerLabelHeight) + 16
             middle = 16 + bannerHeight + 16
         } else if isFlexible {
-            // Measure live label heights so the sheet adapts to translation-induced wrapping without clipping.
             let subtitleMaxWidth = max(0, availableWidth - 32)
 
             let cardLabelText = AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.flexibleTimeInfo)
@@ -54,16 +51,10 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
 
             middle = 16 + cardHeight + 8 + subtitleHeight + 32
         } else {
-            // Timed grid grows with visible cell count; the "Show more" affordance counts as one extra slot.
             let displayedCount = viewModel?.getDisplayedTimeSlots().count ?? 0
             let extraForShowMore = (viewModel?.hasMoreTimeSlotsToShow() == true) ? 1 : 0
-            let cellCount = displayedCount + extraForShowMore
-            let rowCount = max(1, Int(ceil(Double(cellCount) / 4.0)))
-            let cellHeight: CGFloat = 40
-            let lineSpacing: CGFloat = 12
-            let gridHeight = CGFloat(rowCount) * cellHeight + CGFloat(max(0, rowCount - 1)) * lineSpacing
+            let gridHeight = Self.slotGridHeight(cellCount: displayedCount + extraForShowMore)
 
-            // Sold-out banner present only in edit mode when the saved time is missing from the schedule.
             let showSoldOut = viewModel?.shouldShowSoldOutWarning == true
             let soldOutContribution: CGFloat
             if showSoldOut {
@@ -75,35 +66,122 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
                 soldOutContribution = 0
             }
 
-            middle = 16 + gridHeight + 16 + soldOutContribution
+            let scheduleWarningContribution: CGFloat
+            if isScheduleWarningVisible, let warningText = scheduleWarningText {
+                let maxLabelHeight = ceil(labelFont.lineHeight * CGFloat(Self.scheduleWarningMaxLines))
+                let warningLabelMaxWidth = max(0, availableWidth - 84)
+                let warningLabelHeight = min(maxLabelHeight, Self.textHeight(for: warningText, font: labelFont, maxWidth: warningLabelMaxWidth))
+                scheduleWarningContribution = 12 + max(20, warningLabelHeight) + 12 + 16
+            } else {
+                scheduleWarningContribution = 0
+            }
+
+            middle = 16 + gridHeight + 16 + soldOutContribution + scheduleWarningContribution
         }
-        return chrome + middle + bottom
+        let header = Self.headerHeight(showsDayFilter: viewModel?.isStepEditMode != true,
+                                       isUnavailableDaysInfoVisible: isUnavailableDaysInfoVisible,
+                                       availableWidth: availableWidth)
+        return header + dayNoticeContribution + middle + bottom
     }
 
-    /// Measure the rendered height of `text` at the given font and width.
+    private static let navigationBarHeight: CGFloat = 56
+    private static let addToDayLabelTopSpacing: CGFloat = 25
+    private static let dayFilterTopSpacing: CGFloat = 16
+    private static let dayFilterHeight: CGFloat = 74
+    private static let titleTopSpacingWithoutDayFilter: CGFloat = 24
+    private static let unavailableDaysInfoTopSpacing: CGFloat = 8
+    private static let titleSpacingBelowUnavailableDaysInfo: CGFloat = 16
+    private static let titleSpacingBelowDayFilter: CGFloat = 24
+    private static let headerLabelFont = FontSet.montserratLight.font(12)
+    private static let unavailableDaysInfoFont = FontSet.montserratLight.font(12)
+    private static let actionButtonHeight: CGFloat = 48
+    private static let actionButtonSpacing: CGFloat = 12
+    private static let slotColumnCount = 4
+    private static let slotCellHeight: CGFloat = 40
+    private static let slotSpacing: CGFloat = 12
+    private static let homeIndicatorInset: CGFloat = 34
+
+    /// Height of the time grid holding `cellCount` cells (at least one row), from the same column count,
+    /// cell height and spacing the grid is laid out with.
+    static func slotGridHeight(cellCount: Int) -> CGFloat {
+        let rowCount = max(1, (cellCount + slotColumnCount - 1) / slotColumnCount)
+        return CGFloat(rowCount) * slotCellHeight + CGFloat(rowCount - 1) * slotSpacing
+    }
+
+    /// The sheet's bottom safe area: the view's own inset once laid out in a window, otherwise the inset of the
+    /// window it will be shown in, and the home indicator height only when no window exists yet.
+    private var bottomSafeAreaInset: CGFloat {
+        let viewInset = view.safeAreaInsets.bottom
+        if viewInset > 0 { return viewInset }
+        guard let window = view.window ?? UIApplication.currentUIWindow() else { return Self.homeIndicatorInset }
+        return window.safeAreaInsets.bottom
+    }
+
+    private var isUnavailableDaysInfoVisible: Bool {
+        unavailableDaysInfoLabel.superview != nil && !unavailableDaysInfoLabel.isHidden
+    }
+
+    /// Height from the navigation bar top to the bottom of the "Select a time" title, measured from the
+    /// same spacings, day filter height and fonts the header is laid out with.
+    /// - Parameter showsDayFilter: false in step edit mode, where the title sits directly under the navigation bar.
+    static func headerHeight(showsDayFilter: Bool, isUnavailableDaysInfoVisible: Bool, availableWidth: CGFloat) -> CGFloat {
+        let titleHeight = ceil(headerLabelFont.lineHeight)
+        guard showsDayFilter else {
+            return navigationBarHeight + titleTopSpacingWithoutDayFilter + titleHeight
+        }
+        let addToDayLabelHeight = ceil(headerLabelFont.lineHeight)
+        let dayFilterBlock = addToDayLabelTopSpacing + addToDayLabelHeight + dayFilterTopSpacing + dayFilterHeight
+        let infoExtra = unavailableDaysInfoExtraHeight(isVisible: isUnavailableDaysInfoVisible, availableWidth: availableWidth)
+        return navigationBarHeight + dayFilterBlock + titleSpacingBelowDayFilter + infoExtra + titleHeight
+    }
+
+    /// Height the grey-day info line adds below the day filter at a sheet width of `availableWidth`; 0 while it is hidden.
+    static func unavailableDaysInfoExtraHeight(isVisible: Bool, availableWidth: CGFloat) -> CGFloat {
+        guard isVisible else { return 0 }
+        let text = AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.unavailableDaysInfo)
+        let labelHeight = textHeight(for: text, font: unavailableDaysInfoFont, maxWidth: max(0, availableWidth - 32))
+        return unavailableDaysInfoTopSpacing + labelHeight + titleSpacingBelowUnavailableDaysInfo - titleSpacingBelowDayFilter
+    }
+
+    /// Height of `text` in a multi-line `UILabel` of the given font and width, so the estimate wraps like the label on screen.
     private static func textHeight(for text: String, font: UIFont, maxWidth: CGFloat) -> CGFloat {
         guard maxWidth > 0 else { return 0 }
-        let constrainedSize = CGSize(width: maxWidth, height: .greatestFiniteMagnitude)
-        let bounding = (text as NSString).boundingRect(
-            with: constrainedSize,
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font],
-            context: nil
-        )
-        return ceil(bounding.height)
+        let label = UILabel()
+        label.font = font
+        label.numberOfLines = 0
+        label.text = text
+        return ceil(label.sizeThatFits(CGSize(width: maxWidth, height: .greatestFiniteMagnitude)).height)
     }
 
     // MARK: - Properties
     private var viewModel: AddPlanTimeSelectionViewModel!
+
+    private static let scheduleWarningMaxLines = 5
+
+    private var scheduleWarningText: String?
+
+    private let scheduleConfirmGate = AddPlanScheduleConfirmGate()
 
     public var onTimeSelected: ((Date, TimeSlot) -> Void)?
 
     /// Passes the selected day for navigation.
     public var onSegmentCreated: ((Date?) -> Void)?
 
+    /// Receives the range and day just written, before the timeline refresh it triggers is announced.
+    var onTimeSlotScheduled: ((PlannedTimeSlot, Date) -> Void)? {
+        get { viewModel.onTimeSlotScheduled }
+        set { viewModel.onTimeSlotScheduled = newValue }
+    }
+
     public var onSegmentUpdated: (() -> Void)?
 
     public var onStepUpdated: (() -> Void)?
+
+    /// Saves the time picked in step edit mode; see `AddPlanTimeSelectionViewModel.stepTimeSubmitter`.
+    var stepTimeSubmitter: AddPlanStepTimeSubmitting? {
+        get { viewModel.stepTimeSubmitter }
+        set { viewModel.stepTimeSubmitter = newValue }
+    }
 
     /// Set by SavedPlans to opt the sheet into the "Select + Remove" layout: the primary
     /// button reads "Select" and a Remove button appears below it. Invoked after the
@@ -128,19 +206,32 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
         return view
     }()
 
+    /// Explains the grey day tiles; shown only while at least one day is unselectable.
+    private let unavailableDaysInfoLabel: UILabel = {
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.text = AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.unavailableDaysInfo)
+        label.font = AddPlanTimeSelectionVC.unavailableDaysInfoFont
+        label.textColor = ColorSet.fgWeak.uiColor
+        label.numberOfLines = 0
+        label.isHidden = true
+        return label
+    }()
+
     private let titleLabel: UILabel = {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
         label.text = AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.selectATime)
-        label.font = FontSet.montserratLight.font(12)
+        label.font = AddPlanTimeSelectionVC.headerLabelFont
         label.textColor = ColorSet.fg.uiColor
+        label.setContentCompressionResistancePriority(.required, for: .vertical)
         return label
     }()
 
     private let addToDayLabel: UILabel = {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = FontSet.montserratLight.font(12)
+        label.font = AddPlanTimeSelectionVC.headerLabelFont
         label.textColor = ColorSet.fg.uiColor
         return label
     }()
@@ -148,8 +239,8 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
     private lazy var collectionView: UICollectionView = {
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .vertical
-        layout.minimumLineSpacing = 12
-        layout.minimumInteritemSpacing = 12
+        layout.minimumLineSpacing = AddPlanTimeSelectionVC.slotSpacing
+        layout.minimumInteritemSpacing = AddPlanTimeSelectionVC.slotSpacing
 
         let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
         cv.translatesAutoresizingMaskIntoConstraints = false
@@ -165,7 +256,8 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
     private lazy var continueButton: TRPButton = {
         let button = TRPButton(
             title: CommonLocalizationKeys.localized(CommonLocalizationKeys.continueButton),
-            style: .primary
+            style: .primary,
+            height: AddPlanTimeSelectionVC.actionButtonHeight
         )
         button.setEnabled(false)
         return button
@@ -174,7 +266,8 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
     private lazy var removeButton: TRPButton = {
         let button = TRPButton(
             title: TimelineLocalizationKeys.localized(TimelineLocalizationKeys.remove),
-            style: .outlined
+            style: .outlined,
+            height: AddPlanTimeSelectionVC.actionButtonHeight
         )
         return button
     }()
@@ -297,21 +390,67 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
         return label
     }()
 
+    // MARK: - Schedule warning banner
+    /// Add-mode warning when the picked time overlaps the day's plans or leaves too little time to travel.
+    private let scheduleWarningBanner: UIView = {
+        let view = UIView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.backgroundColor = ColorSet.warningBg.uiColor
+        view.layer.cornerRadius = 8
+        view.isHidden = true
+        return view
+    }()
+
+    private let scheduleWarningIcon: UIImageView = {
+        let iv = UIImageView()
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        iv.image = TRPImageController().getImage(inFramework: "ic_warning", inApp: nil)
+        iv.contentMode = .scaleAspectFit
+        return iv
+    }()
+
+    private let scheduleWarningLabel: UILabel = {
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.font = FontSet.montserratMedium.font(14)
+        label.textColor = ColorSet.primaryText.uiColor
+        label.numberOfLines = AddPlanTimeSelectionVC.scheduleWarningMaxLines
+        label.lineBreakMode = .byTruncatingTail
+        return label
+    }()
+
     /// Pins the collection view above the continue button (sold-out banner hidden).
     private var collectionViewBottomToContinue: NSLayoutConstraint!
     /// Pins the collection view above the sold-out banner (banner visible).
     private var collectionViewBottomToSoldOutBanner: NSLayoutConstraint!
+    /// Pins the collection view above the schedule warning banner (banner visible).
+    private var collectionViewBottomToScheduleWarning: NSLayoutConstraint!
+    /// Keeps the flexible-time hint above the continue button; active only while the flexible block is shown,
+    /// so the hidden block never competes with the title for height.
+    private var flexibleSubtitleBottomLimit: NSLayoutConstraint?
+    /// Pins the title under the day filter (no grey-day explanation shown).
+    private var titleTopToDayFilter: NSLayoutConstraint?
+    /// Pins the title under the grey-day explanation (explanation shown).
+    private var titleTopToUnavailableDaysInfo: NSLayoutConstraint?
+    /// Pins the slot content under the title (no banner above it).
+    private var contentTopToTitleConstraints: [NSLayoutConstraint] = []
+    /// Pins the slot content under the banner while a day notice is shown.
+    private var contentTopToBannerConstraints: [NSLayoutConstraint] = []
 
     // MARK: - Initialization
     /// - Parameter plannedActivityIdsByDay: "yyyy-MM-dd" → ids that day already holds. Days holding
     ///   this activity render unselectable, and the picked day's ids ship as `excludedActivityIds`.
+    /// - Parameter plannedTimeSlotsByDay: "yyyy-MM-dd" → the day's timed items; a new time that overlaps
+    ///   them or cannot be reached from its neighbours shows an inline warning above the continue button.
     public init(tour: TRPTourProduct,
                 planData: AddPlanData,
-                plannedActivityIdsByDay: [String: [String]] = [:]) {
+                plannedActivityIdsByDay: [String: [String]] = [:],
+                plannedTimeSlotsByDay: [String: [PlannedTimeSlot]] = [:]) {
         super.init(nibName: nil, bundle: nil)
         self.viewModel = AddPlanTimeSelectionViewModel(tour: tour,
                                                        planData: planData,
-                                                       plannedActivityIdsByDay: plannedActivityIdsByDay)
+                                                       plannedActivityIdsByDay: plannedActivityIdsByDay,
+                                                       plannedTimeSlotsByDay: plannedTimeSlotsByDay)
         self.viewModel.delegate = self
     }
 
@@ -339,6 +478,9 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
         setupUI()
         setupDayFilter()
         setupActions()
+        scheduleConfirmGate.onResolvingChange = { [weak self] isResolving in
+            self?.showLoading(isResolving)
+        }
 
         viewModel.fetchTimeSlots()
         TRPAnalytics.screen(TRPAnalyticsScreen.timeSelection, [
@@ -361,7 +503,7 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
         let navTitle = viewModel.isEditMode
             ? TimelineLocalizationKeys.localized(TimelineLocalizationKeys.changeTime)
             : AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.addPlan)
-        customNavigationBar = setupCustomNavigationBar(title: navTitle)
+        customNavigationBar = setupCustomNavigationBar(title: navTitle, height: Self.navigationBarHeight)
         customNavigationBar.topPadding = 16
         customNavigationBar.delegate = self
 
@@ -371,6 +513,7 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
                 viewModel.isEditMode ? AddPlanLocalizationKeys.moveDay : AddPlanLocalizationKeys.addToDay
             )
             view.addSubview(addToDayLabel)
+            view.addSubview(unavailableDaysInfoLabel)
         }
         view.addSubview(titleLabel)
         view.addSubview(collectionView)
@@ -385,6 +528,9 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
         view.addSubview(soldOutBanner)
         soldOutBanner.addSubview(soldOutBannerIcon)
         soldOutBanner.addSubview(soldOutBannerLabel)
+        view.addSubview(scheduleWarningBanner)
+        scheduleWarningBanner.addSubview(scheduleWarningIcon)
+        scheduleWarningBanner.addSubview(scheduleWarningLabel)
         view.addSubview(continueButton)
         if showsRemoveButton {
             view.addSubview(removeButton)
@@ -397,29 +543,34 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
 
         if hideDayFilter {
             NSLayoutConstraint.activate([
-                titleLabel.topAnchor.constraint(equalTo: customNavigationBar.bottomAnchor, constant: 24),
+                titleLabel.topAnchor.constraint(equalTo: customNavigationBar.bottomAnchor, constant: Self.titleTopSpacingWithoutDayFilter),
                 titleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
                 titleLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
             ])
         } else {
             NSLayoutConstraint.activate([
-                addToDayLabel.topAnchor.constraint(equalTo: customNavigationBar.bottomAnchor, constant: 25),
+                addToDayLabel.topAnchor.constraint(equalTo: customNavigationBar.bottomAnchor, constant: Self.addToDayLabelTopSpacing),
                 addToDayLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
                 addToDayLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
 
-                dayFilterView.topAnchor.constraint(equalTo: addToDayLabel.bottomAnchor, constant: 16),
+                dayFilterView.topAnchor.constraint(equalTo: addToDayLabel.bottomAnchor, constant: Self.dayFilterTopSpacing),
                 dayFilterView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
                 dayFilterView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                dayFilterView.heightAnchor.constraint(equalToConstant: 74),
+                dayFilterView.heightAnchor.constraint(equalToConstant: Self.dayFilterHeight),
 
-                titleLabel.topAnchor.constraint(equalTo: dayFilterView.bottomAnchor, constant: 24),
+                unavailableDaysInfoLabel.topAnchor.constraint(equalTo: dayFilterView.bottomAnchor, constant: Self.unavailableDaysInfoTopSpacing),
+                unavailableDaysInfoLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+                unavailableDaysInfoLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+
                 titleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
                 titleLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
             ])
+            titleTopToDayFilter = titleLabel.topAnchor.constraint(equalTo: dayFilterView.bottomAnchor, constant: Self.titleSpacingBelowDayFilter)
+            titleTopToUnavailableDaysInfo = titleLabel.topAnchor.constraint(equalTo: unavailableDaysInfoLabel.bottomAnchor, constant: Self.titleSpacingBelowUnavailableDaysInfo)
+            titleTopToDayFilter?.isActive = true
         }
 
         NSLayoutConstraint.activate([
-            collectionView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 16),
             collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
 
@@ -434,7 +585,6 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
             emptyStateLabel.leadingAnchor.constraint(equalTo: collectionView.leadingAnchor, constant: 16),
             emptyStateLabel.trailingAnchor.constraint(equalTo: collectionView.trailingAnchor, constant: -16),
 
-            flexibleInfoCard.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 16),
             flexibleInfoCard.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             flexibleInfoCard.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
 
@@ -451,7 +601,6 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
             flexibleSubtitleLabel.topAnchor.constraint(equalTo: flexibleInfoCard.bottomAnchor, constant: 8),
             flexibleSubtitleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             flexibleSubtitleLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            flexibleSubtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: continueButton.topAnchor, constant: -32),
 
             unavailableBanner.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 16),
             unavailableBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
@@ -480,16 +629,46 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
             soldOutBannerLabel.bottomAnchor.constraint(equalTo: soldOutBanner.bottomAnchor, constant: -16),
             soldOutBannerLabel.leadingAnchor.constraint(equalTo: soldOutBannerIcon.trailingAnchor, constant: 8),
             soldOutBannerLabel.trailingAnchor.constraint(equalTo: soldOutBanner.trailingAnchor, constant: -16),
+
+            scheduleWarningBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            scheduleWarningBanner.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            scheduleWarningBanner.bottomAnchor.constraint(equalTo: continueButton.topAnchor, constant: -16),
+
+            scheduleWarningIcon.leadingAnchor.constraint(equalTo: scheduleWarningBanner.leadingAnchor, constant: 12),
+            scheduleWarningIcon.topAnchor.constraint(equalTo: scheduleWarningBanner.topAnchor, constant: 12),
+            scheduleWarningIcon.widthAnchor.constraint(equalToConstant: 20),
+            scheduleWarningIcon.heightAnchor.constraint(equalToConstant: 20),
+
+            scheduleWarningLabel.topAnchor.constraint(equalTo: scheduleWarningBanner.topAnchor, constant: 12),
+            scheduleWarningLabel.bottomAnchor.constraint(equalTo: scheduleWarningBanner.bottomAnchor, constant: -12),
+            scheduleWarningLabel.leadingAnchor.constraint(equalTo: scheduleWarningIcon.trailingAnchor, constant: 8),
+            scheduleWarningLabel.trailingAnchor.constraint(equalTo: scheduleWarningBanner.trailingAnchor, constant: -12),
         ])
 
-        // Two mutually-exclusive bottom constraints toggled by `updateSoldOutBanner(_:)`.
         collectionViewBottomToContinue = collectionView.bottomAnchor.constraint(
             equalTo: continueButton.topAnchor, constant: -16
         )
         collectionViewBottomToSoldOutBanner = collectionView.bottomAnchor.constraint(
             equalTo: soldOutBanner.topAnchor, constant: -16
         )
+        collectionViewBottomToScheduleWarning = collectionView.bottomAnchor.constraint(
+            equalTo: scheduleWarningBanner.topAnchor, constant: -16
+        )
         collectionViewBottomToContinue.isActive = true
+
+        flexibleSubtitleBottomLimit = flexibleSubtitleLabel.bottomAnchor.constraint(
+            lessThanOrEqualTo: continueButton.topAnchor, constant: -32
+        )
+
+        contentTopToTitleConstraints = [
+            collectionView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 16),
+            flexibleInfoCard.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 16),
+        ]
+        contentTopToBannerConstraints = [
+            collectionView.topAnchor.constraint(equalTo: unavailableBanner.bottomAnchor, constant: 16),
+            flexibleInfoCard.topAnchor.constraint(equalTo: unavailableBanner.bottomAnchor, constant: 16),
+        ]
+        NSLayoutConstraint.activate(contentTopToTitleConstraints)
 
         // SavedPlans context: primary button becomes "Select".
         if isSavedPlansContext {
@@ -501,7 +680,7 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
                 removeButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
                 removeButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
                 removeButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
-                continueButton.bottomAnchor.constraint(equalTo: removeButton.topAnchor, constant: -12),
+                continueButton.bottomAnchor.constraint(equalTo: removeButton.topAnchor, constant: -Self.actionButtonSpacing),
             ])
         } else {
             continueButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16).isActive = true
@@ -510,6 +689,7 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
 
     private func setupDayFilter() {
         dayFilterView.delegate = self
+        dayFilterView.cityForDay = { [weak self] _ in self?.viewModel.timeReferenceCity() }
 
         let days = viewModel.getAvailableDays()
         let selectedIndex = viewModel.getSelectedDayIndex()
@@ -526,15 +706,55 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
 
     // MARK: - Actions
     @objc private func continueTapped() {
-        guard let selectedDate = viewModel.getAvailableDays()[safe: viewModel.getSelectedDayIndex()] else {
+        guard let confirmedSelection = currentSelection() else { return }
+        guard !viewModel.isStepEditMode, !viewModel.isEditMode else {
+            submitCurrentSelection()
             return
         }
-        // Flexible-time day: no slot is selected but Continue is still valid.
-        let selectedTimeSlot = viewModel.getSelectedTimeSlot()
-        guard selectedTimeSlot != nil || viewModel.isSelectedDayFlexible() else { return }
 
-        if let selectedTimeSlot = selectedTimeSlot {
-            onTimeSelected?(selectedDate, selectedTimeSlot)
+        scheduleConfirmGate.confirm(
+            resolveWarningText: { [weak self] completion in
+                self?.viewModel.resolveScheduleWarning(completion: completion)
+            },
+            isCurrent: { [weak self] in
+                self?.isCurrentSelection(confirmedSelection) ?? false
+            },
+            completion: { [weak self] decision in
+                switch decision {
+                case .add:
+                    self?.submitCurrentSelection()
+                case .ask(let message):
+                    self?.askBeforeAdding(message: message, confirmedSelection: confirmedSelection)
+                case .dropped:
+                    break
+                }
+            }
+        )
+    }
+
+    /// The day and slot Continue submits; the slot is nil on a flexible-time day, where Continue is valid without one.
+    private func currentSelection() -> (date: Date, timeSlot: TimeSlot?)? {
+        guard let selectedDate = viewModel.getAvailableDays()[safe: viewModel.getSelectedDayIndex()] else {
+            return nil
+        }
+        let selectedTimeSlot = viewModel.getSelectedTimeSlot()
+        guard selectedTimeSlot != nil || viewModel.isSelectedDayFlexible() else { return nil }
+        return (selectedDate, selectedTimeSlot)
+    }
+
+    /// True while the screen still shows the day and slot that were confirmed.
+    private func isCurrentSelection(_ confirmedSelection: (date: Date, timeSlot: TimeSlot?)) -> Bool {
+        guard let selection = currentSelection() else { return false }
+        return selection.date == confirmedSelection.date
+            && (selection.timeSlot == nil) == (confirmedSelection.timeSlot == nil)
+            && selection.timeSlot?.time == confirmedSelection.timeSlot?.time
+    }
+
+    private func submitCurrentSelection() {
+        guard let selection = currentSelection() else { return }
+
+        if let selectedTimeSlot = selection.timeSlot {
+            onTimeSelected?(selection.date, selectedTimeSlot)
         }
 
         if viewModel.isStepEditMode {
@@ -544,6 +764,28 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
         } else {
             viewModel.createReservedActivitySegment()
         }
+    }
+
+    /// Asks whether to add despite the schedule warning; "Change Time" or any other close keeps the sheet as it is.
+    /// "Add anyway" submits at most once per question, and only while the confirmed selection is still shown.
+    private func askBeforeAdding(message: String, confirmedSelection: (date: Date, timeSlot: TimeSlot?)) {
+        var hasSubmitted = false
+        showConfirmAlert(
+            title: TimelineLocalizationKeys.localized(TimelineLocalizationKeys.timeOverlap),
+            message: message,
+            confirmTitle: AddPlanLocalizationKeys.localized(AddPlanLocalizationKeys.conflictAddAnyway),
+            cancelTitle: TimelineLocalizationKeys.localized(TimelineLocalizationKeys.changeTime),
+            btnConfirmAction: { [weak self] in
+                guard let self = self, !hasSubmitted, self.isCurrentSelection(confirmedSelection) else { return }
+                hasSubmitted = true
+                self.submitCurrentSelection()
+            }
+        )
+    }
+
+    override func closedPopup() {
+        super.closedPopup()
+        scheduleConfirmGate.questionClosed()
     }
 
     @objc private func removeButtonTapped() {
@@ -596,6 +838,11 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
         updateSheetHeight()
     }
 
+    /// Shows validation messages as they are and every backend or network failure as the generic error text.
+    public override func viewModel(error: Error) {
+        super.viewModel(error: AddPlanFailureMessage.presentableError(for: error))
+    }
+
     // MARK: - Helpers
     private func updateContinueButton() {
         let canContinue = viewModel.canContinue()
@@ -605,12 +852,30 @@ public class AddPlanTimeSelectionVC: TRPBaseUIViewController, DynamicHeightPrese
     /// Toggle the sold-out warning and swap the collection view's bottom anchor accordingly.
     private func updateSoldOutBanner(_ showSoldOut: Bool) {
         soldOutBanner.isHidden = !showSoldOut
+        updateCollectionViewBottom()
+    }
 
+    /// The schedule warning shows only over the timed grid; the all-days-unavailable banner takes precedence.
+    private var isScheduleWarningVisible: Bool {
+        guard scheduleWarningText != nil, let viewModel = viewModel else { return false }
+        return !viewModel.allDaysUnavailable() && !viewModel.isSelectedDayFlexible()
+    }
+
+    private func updateScheduleWarningBanner() {
+        scheduleWarningLabel.text = scheduleWarningText
+        scheduleWarningBanner.isHidden = !isScheduleWarningVisible
+        updateCollectionViewBottom()
+    }
+
+    private func updateCollectionViewBottom() {
         collectionViewBottomToContinue.isActive = false
         collectionViewBottomToSoldOutBanner.isActive = false
+        collectionViewBottomToScheduleWarning.isActive = false
 
-        if showSoldOut {
+        if !soldOutBanner.isHidden {
             collectionViewBottomToSoldOutBanner.isActive = true
+        } else if !scheduleWarningBanner.isHidden {
+            collectionViewBottomToScheduleWarning.isActive = true
         } else {
             collectionViewBottomToContinue.isActive = true
         }
@@ -686,12 +951,11 @@ extension AddPlanTimeSelectionVC: UICollectionViewDelegate {
 extension AddPlanTimeSelectionVC: UICollectionViewDelegateFlowLayout {
 
     public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
-        let spacing: CGFloat = 12
-        let numberOfColumns: CGFloat = 4
-        let totalSpacing = spacing * (numberOfColumns - 1)
+        let numberOfColumns = CGFloat(Self.slotColumnCount)
+        let totalSpacing = Self.slotSpacing * (numberOfColumns - 1)
         let width = (collectionView.bounds.width - totalSpacing) / numberOfColumns
 
-        return CGSize(width: width, height: 40)
+        return CGSize(width: width, height: Self.slotCellHeight)
     }
 }
 
@@ -704,17 +968,21 @@ extension AddPlanTimeSelectionVC: AddPlanTimeSelectionViewModelDelegate {
         // Use *displayed* slots (incl. the edit-mode disabled placeholder) so the saved time shows as disabled rather than empty.
         let hasTimeSlots = !allDaysUnavailable && !viewModel.getDisplayedTimeSlots().isEmpty
 
-        unavailableBanner.isHidden = !allDaysUnavailable
-        unavailableBannerLabel.text = viewModel.unavailableBannerText()
+        let dayNoticeText = allDaysUnavailable ? nil : viewModel.dayNoticeText()
+        unavailableBanner.isHidden = !allDaysUnavailable && dayNoticeText == nil
+        unavailableBannerLabel.text = dayNoticeText ?? viewModel.unavailableBannerText()
+        updateContentTop(belowBanner: dayNoticeText != nil)
 
         flexibleInfoCard.isHidden = allDaysUnavailable || !isFlexible
         flexibleSubtitleLabel.isHidden = allDaysUnavailable || !isFlexible
+        flexibleSubtitleBottomLimit?.isActive = !flexibleSubtitleLabel.isHidden
         collectionView.isHidden = allDaysUnavailable || isFlexible
         emptyStateLabel.isHidden = allDaysUnavailable || isFlexible || hasTimeSlots
 
         // Sold-out warning only in edit mode, on the activity's own day, when the timed grid is visible.
         let shouldShowSoldOutBanner = !allDaysUnavailable && !isFlexible && hasTimeSlots && viewModel.shouldShowSoldOutWarning
         updateSoldOutBanner(shouldShowSoldOutBanner)
+        updateScheduleWarningBanner()
 
         collectionView.reloadData()
         updateContinueButton()
@@ -722,14 +990,24 @@ extension AddPlanTimeSelectionVC: AddPlanTimeSelectionViewModelDelegate {
         // Unavailable days render disabled in the filter; re-sync the visual selection here.
         dayFilterView.setUnavailableDayIndices(viewModel.unavailableDayIndices())
         dayFilterView.updateSelectedDay(viewModel.getSelectedDayIndex())
+        updateUnavailableDaysInfo(isVisible: viewModel.hasUnselectableDays())
 
+        updateSheetHeight()
+    }
+
+    public func scheduleWarningDidChange(_ text: String?) {
+        scheduleWarningText = text
+        guard isViewLoaded else { return }
+        updateScheduleWarningBanner()
         updateSheetHeight()
     }
 
     public func timeSlotsDidFail(error: Error) {
         let errorTitle = TimelineLocalizationKeys.localized(TimelineLocalizationKeys.error)
         let okTitle = TRPLanguagesController.shared.getLanguageValue(for: "ok")
-        let alert = UIAlertController(title: errorTitle, message: error.localizedDescription, preferredStyle: .alert)
+        let alert = UIAlertController(title: errorTitle,
+                                      message: AddPlanFailureMessage.displayText(for: error),
+                                      preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: okTitle.isEmpty ? "OK" : okTitle, style: .default))
         present(alert, animated: true)
     }
@@ -779,6 +1057,18 @@ extension AddPlanTimeSelectionVC: AddPlanTimeSelectionViewModelDelegate {
 }
 
 extension AddPlanTimeSelectionVC {
+    private func updateUnavailableDaysInfo(isVisible: Bool) {
+        guard let toDayFilter = titleTopToDayFilter, let toInfo = titleTopToUnavailableDaysInfo else { return }
+        unavailableDaysInfoLabel.isHidden = !isVisible
+        NSLayoutConstraint.deactivate(isVisible ? [toDayFilter] : [toInfo])
+        NSLayoutConstraint.activate(isVisible ? [toInfo] : [toDayFilter])
+    }
+
+    private func updateContentTop(belowBanner: Bool) {
+        NSLayoutConstraint.deactivate(belowBanner ? contentTopToTitleConstraints : contentTopToBannerConstraints)
+        NSLayoutConstraint.activate(belowBanner ? contentTopToBannerConstraints : contentTopToTitleConstraints)
+    }
+
     internal func logActivityTimeChanged() {
         TRPAnalytics.log(TRPAnalyticsEvent.stepTimeChanged, [
             TRPAnalyticsParam.tripHash: viewModel.planData.tripHash,
@@ -803,10 +1093,14 @@ extension AddPlanTimeSelectionVC: TRPTimelineDayFilterViewDelegate {
 
     public func dayFilterViewDidSelectDay(_ view: TRPTimelineDayFilterView, dayIndex: Int) {
         let days = viewModel.getAvailableDays()
-        guard dayIndex < days.count, !days[dayIndex].isPastDay() else { return }
+        guard dayIndex < days.count, !days[dayIndex].isPastDay(in: viewModel.timeReferenceCity()) else { return }
         viewModel.selectDay(at: dayIndex)
         collectionView.reloadData()
         updateContinueButton()
+    }
+
+    public func dayFilterViewDidTapDisabledDay(_ view: TRPTimelineDayFilterView, dayIndex: Int) {
+        viewModel.didTapUnselectableDay(at: dayIndex)
     }
 }
 

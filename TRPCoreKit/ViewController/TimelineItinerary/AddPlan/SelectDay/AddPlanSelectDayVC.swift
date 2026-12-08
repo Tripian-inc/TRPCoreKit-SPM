@@ -31,7 +31,23 @@ public class AddPlanSelectDayVC: TRPBaseUIViewController, AddPlanChildViewContro
         let cityOffset = hasSingleCity ? citySelectionHeight : 0
         var height = showCategories ? manualModeContentHeight : baseContentHeight
         if showTravelers { height += travelersSectionHeight }
-        return height - cityOffset
+        return height - cityOffset + modeCardsExtraHeight
+    }
+
+    private let modeCardMinimumHeight: CGFloat = 88
+
+    /// Height the mode cards need beyond their 88pt minimum to show the whole description.
+    private var modeCardsExtraHeight: CGFloat {
+        let screenWidth = isViewLoaded && view.bounds.width > 0 ? view.bounds.width : UIScreen.main.bounds.width
+        let cardWidth = screenWidth - 32
+        return [smartRecommendationsCard, manualAddCard].reduce(0) { total, card in
+            let fitting = card.systemLayoutSizeFitting(
+                CGSize(width: cardWidth, height: UIView.layoutFittingCompressedSize.height),
+                withHorizontalFittingPriority: .required,
+                verticalFittingPriority: .fittingSizeLevel
+            ).height
+            return total + max(0, ceil(fitting) - modeCardMinimumHeight)
+        }
     }
     
     // MARK: - UI Components
@@ -94,10 +110,7 @@ public class AddPlanSelectDayVC: TRPBaseUIViewController, AddPlanChildViewContro
         view.layer.borderWidth = 1
         view.layer.borderColor = ColorSet.lineWeak.uiColor.cgColor
         
-        let iconCircle = UIView()
-        iconCircle.translatesAutoresizingMaskIntoConstraints = false
-        iconCircle.backgroundColor = ColorSet.bgPink.uiColor
-        iconCircle.layer.cornerRadius = 26
+        let iconCircle = AddPlanSelectableCardStyle.makeIconCircle(cornerRadius: 26)
 
         let iconView = UIImageView()
         iconView.translatesAutoresizingMaskIntoConstraints = false
@@ -124,6 +137,7 @@ public class AddPlanSelectDayVC: TRPBaseUIViewController, AddPlanChildViewContro
         view.addSubview(iconCircle)
         view.addSubview(titleLabel)
         view.addSubview(descLabel)
+        let checkmark = AddPlanSelectableCardStyle.installCheckmark(on: view)
 
         NSLayoutConstraint.activate([
             iconCircle.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
@@ -137,12 +151,12 @@ public class AddPlanSelectDayVC: TRPBaseUIViewController, AddPlanChildViewContro
             iconView.heightAnchor.constraint(equalToConstant: 24),
 
             titleLabel.leadingAnchor.constraint(equalTo: iconCircle.trailingAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            titleLabel.trailingAnchor.constraint(equalTo: checkmark.leadingAnchor, constant: -8),
             titleLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 16),
             titleLabel.heightAnchor.constraint(equalToConstant: 20),
-            
+
             descLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            descLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+            descLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
             descLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
             descLabel.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -16)
         ])
@@ -387,12 +401,12 @@ public class AddPlanSelectDayVC: TRPBaseUIViewController, AddPlanChildViewContro
             smartRecommendationsCard.topAnchor.constraint(equalTo: selectionLabel.bottomAnchor, constant: 16),
             smartRecommendationsCard.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             smartRecommendationsCard.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            smartRecommendationsCard.heightAnchor.constraint(equalToConstant: 88),
+            smartRecommendationsCard.heightAnchor.constraint(greaterThanOrEqualToConstant: modeCardMinimumHeight),
 
             manualAddCard.topAnchor.constraint(equalTo: smartRecommendationsCard.bottomAnchor, constant: 8),
             manualAddCard.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             manualAddCard.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            manualAddCard.heightAnchor.constraint(equalToConstant: 88),
+            manualAddCard.heightAnchor.constraint(greaterThanOrEqualToConstant: modeCardMinimumHeight),
 
             categoryLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             categoryLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
@@ -462,10 +476,11 @@ public class AddPlanSelectDayVC: TRPBaseUIViewController, AddPlanChildViewContro
         let days = viewModel.getAvailableDays()
 
         if let selectedDay = viewModel.getSelectedDay(),
-           let index = days.firstIndex(where: { Calendar.current.isDate($0, inSameDayAs: selectedDay) }) {
+           let index = days.firstIndex(where: { CityDayClock.dayCalendar.isDate($0, inSameDayAs: selectedDay) }) {
             selectedDayIndex = index
         }
 
+        dayFilterView.cityForDay = { [weak self] day in self?.viewModel.plannedCity(on: day) }
         dayFilterView.configure(with: days, selectedDay: selectedDayIndex, mode: .addPlan)
     }
     
@@ -596,13 +611,12 @@ public class AddPlanSelectDayVC: TRPBaseUIViewController, AddPlanChildViewContro
     }
     
     private func updateSelectedButtonStyle(_ view: UIView, isSelected: Bool) {
-        if isSelected {
-            view.layer.borderColor = ColorSet.fg.uiColor.cgColor
-            view.layer.borderWidth = 1.5
-        } else {
-            view.layer.borderColor = ColorSet.lineWeak.uiColor.cgColor
-            view.layer.borderWidth = 1
-        }
+        AddPlanSelectableCardStyle.apply(
+            to: view,
+            isSelected: isSelected,
+            selectedBorderWidth: 1.5,
+            unselectedBorderColor: ColorSet.lineWeak.uiColor
+        )
     }
     
     private func updateContinueButtonState() {
@@ -637,7 +651,7 @@ extension AddPlanSelectDayVC: TRPTimelineDayFilterViewDelegate {
 
     public func dayFilterViewDidSelectDay(_ view: TRPTimelineDayFilterView, dayIndex: Int) {
         let days = viewModel.getAvailableDays()
-        guard dayIndex < days.count, !days[dayIndex].isPastDay() else { return }
+        guard dayIndex < days.count, !days[dayIndex].isPastDay(in: viewModel.plannedCity(on: days[dayIndex])) else { return }
         selectedDayIndex = dayIndex
         viewModel.selectDay(days[dayIndex])
         updateCityButton()

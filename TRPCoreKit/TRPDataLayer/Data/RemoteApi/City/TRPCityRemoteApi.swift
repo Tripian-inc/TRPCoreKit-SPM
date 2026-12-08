@@ -68,23 +68,26 @@ final public class TRPCityRemoteApi: CityRemoteApi {
     }
     
     
-    /// Tek bir sehrin bilgisini getirir.
+    /// Fetches a single city. A response that is not a city fails with `TRPErrors.emptyDataOrParserError`.
+    /// Completes once per TRPRestKit callback: offline with a cached response, TRPRestKit can call back
+    /// twice (success, then failure), so callers must keep only the first result.
     /// - Parameters:
     ///   - cityId: CityId
     public func fetchCity(cityId: Int, completion: @escaping (CityResultValue) -> Void) {
-        
+
         TRPRestKit().city(with: cityId) { (result, error) in
             if let error = error {
                 completion(.failure(error))
                 return
             }
-            
-            if let city = result as? TRPCityInfoModel {
-                let convertedModel = CityMapper().map(city)
-                completion(.success(convertedModel))
+
+            guard let city = result as? TRPCityInfoModel else {
+                completion(.failure(TRPErrors.emptyDataOrParserError))
+                return
             }
+            completion(.success(CityMapper().map(city)))
         }
-        
+
     }
     
     public func fetchCityInformation(cityId: Int, completion: @escaping (CityInformationResultValue) -> Void) {

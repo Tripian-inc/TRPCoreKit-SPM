@@ -18,6 +18,12 @@ fileprivate struct DayDisplayData {
 
 public protocol TRPTimelineDayFilterViewDelegate: AnyObject {
     func dayFilterViewDidSelectDay(_ view: TRPTimelineDayFilterView, dayIndex: Int)
+    /// Called in `.addPlan` mode when the user taps a future day marked unavailable; past days stay silent.
+    func dayFilterViewDidTapDisabledDay(_ view: TRPTimelineDayFilterView, dayIndex: Int)
+}
+
+public extension TRPTimelineDayFilterViewDelegate {
+    func dayFilterViewDidTapDisabledDay(_ view: TRPTimelineDayFilterView, dayIndex: Int) {}
 }
 
 public class TRPTimelineDayFilterView: UIView {
@@ -36,6 +42,8 @@ public class TRPTimelineDayFilterView: UIView {
     private var mode: Mode = .timeline
     /// Extra indices rendered disabled in `.addPlan` mode (e.g. days with no tour availability).
     private var unavailableIndices: Set<Int> = []
+    /// City whose clock decides whether a day is past; the device timezone is used when it returns nil or is unset.
+    public var cityForDay: ((Date) -> TRPCity?)?
 
     // MARK: - UI Components
     private lazy var collectionView: UICollectionView = {
@@ -115,18 +123,15 @@ public class TRPTimelineDayFilterView: UIView {
 
     // MARK: - Private Methods
     private func formatDays(_ dates: [Date]) -> [DayDisplayData] {
-        let dateFormatter = DateFormatter()
-        dateFormatter.locale = Locale(identifier: TRPClient.getLanguage())
+        let locale = Locale(identifier: TRPClient.getLanguage())
+        let letterFormatter = CityDayClock.dayFormatter(format: "EEEEE", locale: locale)
+        let numberFormatter = CityDayClock.dayFormatter(format: "d", locale: locale)
+        let monthFormatter = CityDayClock.dayFormatter(format: "MMM", locale: locale)
 
         return dates.map { date in
-            dateFormatter.dateFormat = "EEEEE"
-            let dayLetter = dateFormatter.string(from: date).uppercased()
-
-            dateFormatter.dateFormat = "d"
-            let dayNumber = dateFormatter.string(from: date)
-
-            dateFormatter.dateFormat = "MMM"
-            let monthAbbrev = dateFormatter.string(from: date).lowercased()
+            let dayLetter = letterFormatter.string(from: date).uppercased()
+            let dayNumber = numberFormatter.string(from: date)
+            let monthAbbrev = monthFormatter.string(from: date).lowercased()
 
             return DayDisplayData(dayLetter: dayLetter, dayNumber: dayNumber, monthAbbrev: monthAbbrev)
         }
@@ -154,7 +159,8 @@ extension TRPTimelineDayFilterView: UICollectionViewDataSource {
 
     private func isPastIndex(_ index: Int) -> Bool {
         guard index >= 0, index < rawDates.count else { return false }
-        return rawDates[index].isPastDay()
+        let date = rawDates[index]
+        return date.isPastDay(in: cityForDay?(date))
     }
 }
 
@@ -162,7 +168,12 @@ extension TRPTimelineDayFilterView: UICollectionViewDataSource {
 extension TRPTimelineDayFilterView: UICollectionViewDelegate {
 
     public func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
-        if mode == .addPlan, (isPastIndex(indexPath.item) || unavailableIndices.contains(indexPath.item)) {
+        guard mode == .addPlan else { return true }
+        if isPastIndex(indexPath.item) {
+            return false
+        }
+        if unavailableIndices.contains(indexPath.item) {
+            delegate?.dayFilterViewDidTapDisabledDay(self, dayIndex: indexPath.item)
             return false
         }
         return true

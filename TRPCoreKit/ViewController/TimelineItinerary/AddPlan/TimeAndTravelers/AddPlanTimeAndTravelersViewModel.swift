@@ -145,6 +145,11 @@ public class AddPlanTimeAndTravelersViewModel {
         return containerViewModel?.getAvailableCities() ?? []
     }
 
+    /// The city whose clock decides whether `day` is past or today; same source as the timeline's day filter.
+    func plannedCity(on day: Date) -> TRPCity? {
+        return containerViewModel?.plannedCity(on: day)
+    }
+
     public func hasSingleCity() -> Bool {
         return getAvailableCities().count == 1
     }
@@ -152,11 +157,39 @@ public class AddPlanTimeAndTravelersViewModel {
     public func getSelectedDayIndex() -> Int {
         guard let selectedDay = containerViewModel?.planData.selectedDay else { return 0 }
         let days = getAvailableDays()
-        return days.firstIndex(where: { Calendar.current.isDate($0, inSameDayAs: selectedDay) }) ?? 0
+        return days.firstIndex(where: { CityDayClock.dayCalendar.isDate($0, inSameDayAs: selectedDay) }) ?? 0
     }
 
     public func selectDay(_ day: Date) {
         containerViewModel?.planData.selectedDay = day
+        alignTimesToSelectedDay()
+    }
+
+    /// Moves the chosen times onto the selected day, or clears them when the start would already be past there.
+    public func alignTimesToSelectedDay() {
+        guard let day = getSelectedDay() else { return }
+        let rebase = AddPlanTimeRangeRule.rebase(
+            start: getStartTime(),
+            end: getEndTime(),
+            onto: day,
+            cityTimeZone: cityTimeZone()
+        )
+        switch rebase {
+        case .moved(let start, let end):
+            setStartTime(start)
+            setEndTime(end)
+        case .reset:
+            resetTimes()
+        }
+    }
+
+    private func cityTimeZone() -> TimeZone {
+        return getSelectedCity()?.resolvedTimezone() ?? .current
+    }
+
+    private func resetTimes() {
+        containerViewModel?.planData.startTime = nil
+        containerViewModel?.planData.endTime = nil
     }
 
     public func selectCity(_ city: TRPCity) {
@@ -209,8 +242,7 @@ public class AddPlanTimeAndTravelersViewModel {
 
     public func clearSelection() {
         setStartingPointToCityCenter()
-        containerViewModel?.planData.startTime = nil
-        containerViewModel?.planData.endTime = nil
+        resetTimes()
         containerViewModel?.planData.travelers = containerViewModel?.defaultTravelers ?? 1
     }
     

@@ -162,6 +162,11 @@ extension TRPTimelineItineraryViewModel {
         return allTripDates
     }
 
+    /// Index of the trip day matching `day` (compared as trip days), or nil when the trip has no such day.
+    func availableDayIndex(of day: Date) -> Int? {
+        return getAvailableDates().firstIndex { CityDayClock.dayCalendar.isDate($0, inSameDayAs: day) }
+    }
+
     // MARK: - Dynamic Recommendation Title
 
     /// Counts itinerary items up to and including this one across the day's sections.

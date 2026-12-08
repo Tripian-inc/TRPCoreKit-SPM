@@ -41,15 +41,11 @@ extension TRPCity {
         return nil
     }
 
-    /// `true` if `day` falls on the same calendar day as "now" in THIS city's
-    /// timezone. Use instead of `Calendar.current.isDateInToday(day)` whenever
-    /// "today" must be interpreted from the city's perspective — a device in
-    /// Tokyo planning a Barcelona trip can land on a different calendar day
-    /// than the city actually sees.
+    /// `true` if the trip day `day` (identified by its UTC year-month-day) is today in THIS city's
+    /// timezone. Use instead of `Calendar.current.isDateInToday(day)` whenever "today" must be
+    /// interpreted from the city's perspective. Falls back to the device timezone without a usable IANA id.
     public func isDateTodayInCityTimezone(_ day: Date) -> Bool {
-        var cal = Calendar.current
-        cal.timeZone = resolvedTimezone() ?? .current
-        return cal.isDate(day, inSameDayAs: Date())
+        return CityDayClock.isToday(day, cityTimeZone: resolvedTimezone() ?? .current)
     }
 
     /// "Now" in this city's timezone as `(hour, minute)` in 24h, with an

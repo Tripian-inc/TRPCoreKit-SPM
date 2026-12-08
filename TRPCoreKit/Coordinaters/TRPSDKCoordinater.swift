@@ -43,6 +43,7 @@ public class TRPSDKCoordinater {
     private var nexusFlow = false
     private var pendingNexusReservations: String?
     private var nexusUniqueId: String?
+    private var nexusEntryPreload: NexusEntryPreload?
     
     private var alertMessage: (title: String?, message: String)? {
         didSet {
@@ -109,7 +110,10 @@ public class TRPSDKCoordinater {
         navigationController.navigationBar.setNexusBar()
     }
     
-    private func startWithSplashVC(uniqueId: String? = nil, email: String? = nil, password: String? = nil) {
+    /// Starts the splash. When the navigation controller is still empty (not yet presented), the splash becomes
+    /// its root synchronously so the first presented frame already shows it.
+    private func startWithSplashVC(uniqueId: String? = nil, email: String? = nil, password: String? = nil,
+                                   reusesSession: Bool = false) {
         // Fetch cities for coordinate-based city lookup (async, no auth required)
         TRPCityCache.shared.fetchCitiesIfNeeded()
 
@@ -121,7 +125,14 @@ public class TRPSDKCoordinater {
         vc.uniqueId = uniqueId
         vc.email = email
         vc.password = password
+        vc.reusesSession = reusesSession
         vc.start()
+        guard !navigationController.viewControllers.isEmpty else {
+            navigationController.view.backgroundColor = .white
+            navigationController.setViewControllers([vc], animated: false)
+            setupSomeGeneralAppearances()
+            return
+        }
         DispatchQueue.main.async {
             self.navigationController.pushViewController(vc, animated: true)
             self.setupSomeGeneralAppearances()
@@ -344,7 +355,17 @@ extension TRPSDKCoordinater: SplashViewControllerDelegate {
         }
     }
 
+    func splashLoginFinished(_ mode: SplashLoginMode) {
+        switch mode {
+        case .blocking:
+            nexusEntryPreload?.authorizedRequestsAllowed()
+        case .background(let succeeded):
+            nexusEntryPreload?.backgroundLoginFinished(succeeded: succeeded)
+        }
+    }
+
     func datasFetchFailed() {
+        nexusEntryPreload = nil
         TRPAnalytics.log(TRPAnalyticsEvent.sdkClosed)
         navigationController.dismiss(animated: true)
 
@@ -378,12 +399,22 @@ extension TRPSDKCoordinater {
         // Nexus uses the Juniper provider (id 7, "J_" activity-id prefix); all
         // provider-dependent code reads TRPCoreKit.shared.provider.
         TRPCoreKit.shared.provider = .nexus
-        startWithSplashVC(uniqueId: uniqueId)
+        NexusPerfTrace.start()
+        let reusesSession = NexusSessionReusePolicy.decide(tokenOwner: NexusTokenOwnerStore.owner,
+                                                           uniqueId: uniqueId,
+                                                           tokenValid: TRPUserPersistent.isTokenValid,
+                                                           hasToken: TRPUserPersistent.tokenInfo != nil) == .reuse
+        nexusEntryPreload = NexusEntryPreload.live(reservationsJson: reservations,
+                                                   storedTripHash: NexusTripStore.tripHash(for: uniqueId),
+                                                   reusesSession: reusesSession)
+        startWithSplashVC(uniqueId: uniqueId, reusesSession: reusesSession)
     }
 
     /// Nexus-specific data processing, run after the splash's light-login. Parses
     /// the host-sent reservations, then:
     ///  - no reservations → My Plans / create-from-scratch;
+    ///  - only city-pending reservations + a stored timeline → open it fetch-only (no sync this open) when it
+    ///    can be fetched, otherwise as if there were no reservations;
     ///  - reservations + a stored timeline whose date range overlaps the itinerary's
     ///    → RESUME it (the fetch+reconcile path syncs: adds new, drops
     ///    out-of-range/removed-city);
@@ -393,41 +424,111 @@ extension TRPSDKCoordinater {
         let reservations = pendingNexusReservations
         let uniqueId = nexusUniqueId
         pendingNexusReservations = nil
-        NexusItineraryBuilder.build(reservationsJson: reservations) { [weak self] itinerary in
+        let preload = nexusEntryPreload ?? NexusEntryPreload.live(reservationsJson: reservations,
+                                                                  storedTripHash: NexusTripStore.tripHash(for: uniqueId),
+                                                                  reusesSession: false)
+        preload.authorizedRequestsAllowed()
+        preload.whenOutcomeReady { [weak self] outcome in
             guard let self = self else { return }
-            guard let itinerary = itinerary,
+            if case .pendingOnly(let pendingCount) = outcome, let storedHash = NexusTripStore.tripHash(for: uniqueId) {
+                Self.storedPlanIsReachable(tripHash: storedHash,
+                                           fetchTimeline: Self.storedTimelineFetch(preload, storedHash: storedHash)) { [weak self] reachable in
+                    guard let self = self else { return }
+                    self.finishNexusEntry(preload)
+                    if reachable {
+                        NexusPerfTrace.mark("entry decision (resume)")
+                        self.logSdkOpened(entry: "resume", reservationCount: pendingCount, tripHash: storedHash)
+                        self.showNexusTimeline(viewModel: Self.existingTripViewModel(tripHash: storedHash,
+                                                                                     prefetchedTimeline: Self.prefetched(preload, storedHash: storedHash)),
+                                               keepMyPlansRoot: false)
+                    } else {
+                        NexusPerfTrace.mark("entry decision (myplans)")
+                        self.logSdkOpened(entry: "empty", reservationCount: 0)
+                        self.routeNexusEmptyEntry()
+                    }
+                }
+                return
+            }
+            guard let itinerary = outcome.itinerary,
                   !(itinerary.destinationItems.isEmpty && (itinerary.tripItems ?? []).isEmpty) else {
+                self.finishNexusEntry(preload)
+                NexusPerfTrace.mark("entry decision (myplans)")
                 self.logSdkOpened(entry: "empty", reservationCount: 0)
                 self.routeNexusEmptyEntry()
                 return
             }
             let reservationCount = itinerary.tripItems?.count ?? 0
             guard let storedHash = NexusTripStore.tripHash(for: uniqueId) else {
+                self.finishNexusEntry(preload)
+                NexusPerfTrace.mark("entry decision (create)")
                 self.logSdkOpened(entry: "create", reservationCount: reservationCount)
                 self.openNexusTimeline(itinerary: itinerary, tripHash: nil, keepMyPlansRoot: false)
                 return
             }
-            TRPTimelineRepository().fetchTimeline(tripHash: storedHash) { [weak self] result in
+            Self.storedTimelineFetch(preload, storedHash: storedHash)(storedHash) { [weak self] result in
                 guard let self = self else { return }
                 DispatchQueue.main.async {
-                    let decision = NexusResumePolicy.decide(fetchResult: result, itinerary: itinerary)
-                    if decision != .create {
+                    self.finishNexusEntry(preload)
+                    let decision = NexusResumePolicy.decide(fetchResult: result,
+                                                            itinerary: itinerary,
+                                                            backgroundLoginFailed: preload.backgroundLoginFailed)
+                    if decision == .resume || decision == .recreate {
                         print("[NexusSDK] resume gate: dates overlap=\(decision == .resume)")
                     }
                     switch decision {
                     case .resume:
+                        NexusPerfTrace.mark("entry decision (resume)")
                         self.logSdkOpened(entry: "resume", reservationCount: reservationCount, tripHash: storedHash)
-                        self.openNexusTimeline(itinerary: itinerary, tripHash: storedHash, keepMyPlansRoot: false)
+                        self.openNexusTimeline(itinerary: itinerary, tripHash: storedHash, keepMyPlansRoot: false,
+                                               prefetchedTimeline: try? result.get())
                     case .recreate:
+                        NexusPerfTrace.mark("entry decision (recreate)")
                         NexusTripStore.clear(for: uniqueId)
                         self.logSdkOpened(entry: "create", reservationCount: reservationCount)
                         self.openNexusTimeline(itinerary: itinerary, tripHash: nil, keepMyPlansRoot: false)
                     case .create:
+                        NexusPerfTrace.mark("entry decision (create)")
                         self.logSdkOpened(entry: "create", reservationCount: reservationCount)
                         self.openNexusTimeline(itinerary: itinerary, tripHash: nil, keepMyPlansRoot: false)
+                    case .loginFailed:
+                        NexusPerfTrace.mark("entry decision (login failed)")
+                        self.endNexusEntryAfterLoginFailure()
                     }
                 }
             }
+        }
+    }
+
+    /// Fetch of the stored timeline that reuses the preload's gate result when it was started for `storedHash`.
+    static func storedTimelineFetch(_ preload: NexusEntryPreload,
+                                    storedHash: String) -> (String, @escaping (Result<TRPTimeline, Error>) -> Void) -> Void {
+        guard preload.storedTripHash == storedHash else {
+            return { hash, completion in
+                TRPTimelineRepository().fetchTimeline(tripHash: hash, completion: completion)
+            }
+        }
+        return { _, completion in preload.fetchStoredTimeline(completion) }
+    }
+
+    /// The preload's stored timeline when it belongs to `storedHash`.
+    static func prefetched(_ preload: NexusEntryPreload, storedHash: String) -> TRPTimeline? {
+        guard preload.storedTripHash == storedHash else { return nil }
+        return preload.storedTimeline
+    }
+
+    /// Ends the open the way a failed splash login does: logs the login error, hides the loader and closes the SDK.
+    private func endNexusEntryAfterLoginFailure() {
+        TRPAnalytics.log(TRPAnalyticsEvent.error, [
+            TRPAnalyticsParam.screenName: TRPAnalyticsScreen.splash,
+            TRPAnalyticsParam.errorCode: "light_login_failed"
+        ])
+        TRPLottieLoadingVC.shared.hideFromWindow(completion: nil)
+        datasFetchFailed()
+    }
+
+    private func finishNexusEntry(_ preload: NexusEntryPreload) {
+        if nexusEntryPreload === preload {
+            nexusEntryPreload = nil
         }
     }
 
@@ -449,14 +550,15 @@ extension TRPSDKCoordinater {
                 if trips.isEmpty {
                     self.presentNexusCitySelection(asRoot: true)
                 } else {
-                    self.presentNexusMyPlans()
+                    self.presentNexusMyPlans(initialTrips: trips)
                 }
             }
         }
     }
 
-    private func presentNexusMyPlans() {
+    private func presentNexusMyPlans(initialTrips: [TRPTimeline]) {
         let vc = NexusMyPlansVC()
+        vc.initialTrips = initialTrips
         nexusMyPlansVC = vc
         vc.onClose = { [weak self] in self?.remove() }
         vc.onAddTrip = { [weak self] in self?.presentNexusCitySelection(asRoot: false) }
@@ -510,45 +612,52 @@ extension TRPSDKCoordinater {
         navigationController.pushViewController(vc, animated: true)
     }
 
-    private func openNexusTimeline(itinerary: TRPItineraryWithActivities, tripHash: String?, keepMyPlansRoot: Bool) {
-        // The timeline view model shows its own loader on init; drop the entry overlay.
-        TRPLottieLoadingVC.shared.hideFromWindow(completion: nil)
-        let viewModel = TRPTimelineItineraryViewModel(itineraryModel: itinerary, tripHash: tripHash)
+    private func openNexusTimeline(itinerary: TRPItineraryWithActivities, tripHash: String?, keepMyPlansRoot: Bool,
+                                   prefetchedTimeline: TRPTimeline? = nil) {
+        let viewModel = TRPTimelineItineraryViewModel(itineraryModel: itinerary, tripHash: tripHash,
+                                                      prefetchedTimeline: prefetchedTimeline)
+        showNexusTimeline(viewModel: viewModel, keepMyPlansRoot: keepMyPlansRoot)
+    }
+
+    /// Opens an existing timeline (My Plans tap) without host reservations, so it is only fetched and never synced.
+    private func openNexusTimeline(forExisting trip: TRPTimeline) {
+        showNexusTimeline(viewModel: Self.existingTripViewModel(tripHash: trip.tripHash), keepMyPlansRoot: true)
+    }
+
+    /// Fetches the stored timeline of a pending-only open and reports once, on the main queue, whether it can be
+    /// shown; no answer within `timeout` counts as unreachable. A failed fetch neither clears the stored hash nor
+    /// touches any segment.
+    static func storedPlanIsReachable(
+        tripHash: String,
+        timeout: TimeInterval = 15,
+        fetchTimeline: @escaping (String, @escaping (Result<TRPTimeline, Error>) -> Void) -> Void = { hash, completion in
+            TRPTimelineRepository().fetchTimeline(tripHash: hash, completion: completion)
+        },
+        completion: @escaping (Bool) -> Void
+    ) {
+        let finish = SingleCompletion<Bool> { reachable in
+            DispatchQueue.main.async { completion(reachable) }
+        }
+        finish.expire(after: timeout, with: false)
+        fetchTimeline(tripHash) { result in
+            finish((try? result.get()) != nil)
+        }
+    }
+
+    /// Fetch-only view model for an existing trip: no itinerary, so no reconcile, booked-time sync or date-range edit runs.
+    /// A `prefetchedTimeline` is shown without fetching it again.
+    static func existingTripViewModel(tripHash: String, prefetchedTimeline: TRPTimeline? = nil) -> TRPTimelineItineraryViewModel {
+        return TRPTimelineItineraryViewModel(tripHash: tripHash, prefetchedTimeline: prefetchedTimeline)
+    }
+
+    private func showNexusTimeline(viewModel: TRPTimelineItineraryViewModel, keepMyPlansRoot: Bool) {
         let vc = TRPTimelineItineraryVC(viewModel: viewModel)
         vc.delegate = self
         if keepMyPlansRoot, let myPlans = nexusMyPlansVC {
-            // Back from the timeline returns to My Plans.
             navigationController.setViewControllers([myPlans, vc], animated: true)
         } else {
             navigationController.setViewControllers([vc], animated: true)
         }
-    }
-
-    /// Open an existing timeline (My Plans tap) by building a minimal itinerary
-    /// from the trip and passing its tripHash so the VM fetches instead of creating.
-    private func openNexusTimeline(forExisting trip: TRPTimeline) {
-        let destination = TRPSegmentDestinationItem(
-            title: trip.city.name,
-            coordinate: "\(trip.city.coordinate.lat),\(trip.city.coordinate.lon)",
-            cityId: trip.city.id,
-            dates: nil
-        )
-        let start = trip.tripProfile?.getOldestStartDate() ?? Date()
-        let end = trip.tripProfile?.getMaxEndDate() ?? start
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        let itinerary = TRPItineraryWithActivities(
-            tripName: nil,
-            startDatetime: formatter.string(from: start),
-            endDatetime: formatter.string(from: end),
-            uniqueId: "",
-            tripianHash: trip.tripHash,
-            destinationItems: [destination],
-            favouriteItems: nil,
-            tripItems: []
-        )
-        openNexusTimeline(itinerary: itinerary, tripHash: trip.tripHash, keepMyPlansRoot: true)
     }
 }
 

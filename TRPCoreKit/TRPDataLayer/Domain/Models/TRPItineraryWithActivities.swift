@@ -42,6 +42,11 @@ public struct TRPItineraryWithActivities: Codable {
         case tripItems
     }
 
+    /// `true` when any trip item's city resolution is pending on this open (see `TRPSegmentActivityItem.isCityResolutionPending`).
+    public var hasPendingCityResolution: Bool {
+        tripItems?.contains { $0.isCityResolutionPending } ?? false
+    }
+
 }
 
 public struct TRPSegmentDestinationItem: Codable {
@@ -166,6 +171,11 @@ public struct TRPSegmentActivityItem: Codable {
     /// Not encoded — rebuilt on each cold load by the availability check.
     public var isAvailabilityExpired: Bool = false
 
+    /// `true` when the host item's city could not be resolved on this open (product lookup failed,
+    /// or the product's city is unknown). Such an item never creates or re-times a segment and
+    /// suspends city-based removal for the open; never encoded or decoded.
+    public var isCityResolutionPending: Bool = false
+
     public init(activityId: String?, bookingId: String?, title: String?, imageUrl: String?, description: String?, startDatetime: String?, endDatetime: String?, coordinate: TRPLocation, cancellation: String?, adultCount: Int, childCount: Int, bookingUrl: String? = nil, duration: Double? = nil, price: TRPSegmentActivityPrice? = nil, cityId: Int? = nil, isFlexible: Bool? = nil, rating: Float? = nil, ratingCount: Int? = nil, isNoLocation: Bool = false, lineId: String? = nil) {
         self.activityId = activityId
         self.bookingId = bookingId
@@ -265,7 +275,8 @@ public struct TRPSegmentActivityPrice: Codable {
 extension TRPItineraryWithActivities {
 
     /// Creates a TRPTimelineProfile from booking products (tripItems) in the itinerary export
-    /// This method creates timeline segments from booking products and adds empty segments for start/end dates if needed
+    /// This method creates timeline segments from booking products and adds empty segments for start/end dates if needed.
+    /// Items whose city resolution is pending get no segment.
     /// - Returns: TRPTimelineProfile ready to be used with Timeline API's createTimeline method
     public func createTimelineProfileFromBookings() -> TRPTimelineProfile {
         let timelineProfile = TRPTimelineProfile()
@@ -293,7 +304,7 @@ extension TRPItineraryWithActivities {
 
         // Create segments from tripItems (booking products)
         // Note: City information will come from timeline API response (plans), not from destinationItems
-        var segments = tripItems?.map { tripItem in
+        var segments = tripItems?.filter { !$0.isCityResolutionPending }.map { tripItem in
             createTimelineSegment(from: tripItem)
         } ?? []
 
@@ -422,9 +433,12 @@ extension TRPItineraryWithActivities {
         segment.available = false // Booking products are fixed activities
         segment.distinctPlan = true
 
-        // Use item-specific dates if available, otherwise use base parameters
-        segment.startDate = tripItem.startDatetime ?? startDatetime
-        segment.endDate = tripItem.endDatetime ?? endDatetime
+        var resolvedTripItem = tripItem
+        if let itemStart = tripItem.startDatetime {
+            resolvedTripItem.endDatetime = TRPUnknownDurationRule.submittedEnd(start: itemStart, end: tripItem.endDatetime)
+        }
+        segment.startDate = resolvedTripItem.startDatetime ?? startDatetime
+        segment.endDate = resolvedTripItem.endDatetime ?? endDatetime
 
         segment.coordinate = tripItem.lacksLocation ? nil : tripItem.coordinate
 
@@ -434,7 +448,7 @@ extension TRPItineraryWithActivities {
         segment.pets = 0
 
         // Set additional data (this is CRITICAL for booked activities)
-        segment.additionalData = tripItem
+        segment.additionalData = resolvedTripItem
 
         // Carry the resolved cityId onto the segment so the booked activity is
         // created in the right city. Nexus resolves it from the reservation's
