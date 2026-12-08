@@ -225,22 +225,25 @@ extension TRPTimelineItineraryViewModel {
     }
 
     /// Shows a fetched timeline merged with the host itinerary, then reconciles it with that itinerary and syncs
-    /// booked activities. The single path for fetched, prefetched and freshly generated timelines.
+    /// booked activities. The single path for fetched, prefetched and freshly generated timelines. The day range and
+    /// cities shown are the host's widened to the plan the timeline already holds (see `TimelinePlanScopeMerger`).
     internal func applyFetchedTimeline(_ fetchedTimeline: TRPTimeline, itineraryModel: TRPItineraryWithActivities) {
         var timeline = mergeItineraryData(timeline: fetchedTimeline, itineraryModel: itineraryModel)
 
         populateCitiesInSegments(&timeline)
+        let plan = TimelinePlanScopeMerger.merged(itineraryModel, segments: timeline.tripProfile?.segments ?? [])
         self.timeline = timeline
         self.itineraryModel = itineraryModel
+        self.destinationItems = plan.destinationItems
 
         resolveFavouriteItemCities { [weak self] in
             guard let self = self else { return }
             DispatchQueue.main.async {
                 self.addPlanAddedTimeSlots.settle(after: TRPTimelineRefreshState.shared.status.value)
                 self.processTimelineData()
-                self.syncTimelineDateRange()
+                let dateRangeEdit = self.applyTimelineDateRange(of: plan)
 
-                self.startSyncChain(itineraryModel: itineraryModel)
+                self.startSyncChain(itineraryModel: itineraryModel, dateRangeEdit: dateRangeEdit)
 
                 self.logTimelineLoaded()
                 NexusPerfTrace.mark("timeline content applied", once: true)
@@ -405,8 +408,10 @@ extension TRPTimelineItineraryViewModel {
 
     /// Runs `syncBookedActivityTimes` and, after a silent refresh when something changed, adds the missing booked activities.
     /// Shows no loader; `completion` runs once both steps have ended, whatever their outcome.
-    internal func syncBookedActivityTimesThenAddMissing(from itineraryModel: TRPItineraryWithActivities, completion: @escaping () -> Void) {
-        syncBookedActivityTimes(from: itineraryModel) { [weak self] mutated in
+    internal func syncBookedActivityTimesThenAddMissing(from itineraryModel: TRPItineraryWithActivities,
+                                                        serverSegments: [TRPTimelineSegment],
+                                                        completion: @escaping () -> Void) {
+        syncBookedActivityTimes(from: itineraryModel, serverSegments: serverSegments) { [weak self] mutated in
             guard let self = self else { return }
             let addMissing = { self.addMissingBookedActivities(from: itineraryModel, completion: completion) }
             if mutated {
@@ -420,13 +425,24 @@ extension TRPTimelineItineraryViewModel {
     /// Re-times stored booked-activity segments whose start/end/duration no longer match the host
     /// reservation they pair with (see `BookedActivityPairing`), e.g. a transfer whose meeting time
     /// was assigned after the segment was created with a pending slot. Only the time fields change;
-    /// the segment keeps its index and payload. Completion receives whether any segment was edited.
-    internal func syncBookedActivityTimes(from itineraryModel: TRPItineraryWithActivities, completion: @escaping (Bool) -> Void) {
+    /// the segment keeps its payload. Each edit is sent to the index its segment's `TimelineSegmentKey` resolves to in
+    /// `serverSegments`, the server-order list; an edit whose segment resolves to no single index is not sent.
+    /// Completion receives whether any segment was edited.
+    internal func syncBookedActivityTimes(from itineraryModel: TRPItineraryWithActivities,
+                                          serverSegments: [TRPTimelineSegment],
+                                          completion: @escaping (Bool) -> Void) {
         guard let timeline = timeline else {
             completion(false)
             return
         }
-        let profiles = bookedActivityTimeEdits(in: timeline, itinerary: itineraryModel)
+        let profiles = bookedActivityTimeEditsBySegment(in: timeline, itinerary: itineraryModel).compactMap { edit -> TRPCreateEditTimelineSegmentProfile? in
+            guard let serverIndex = TimelineSegmentKey(edit.segment).resolvedIndex(in: serverSegments) else {
+                print("🔁 [Sync] Booked time edit skipped: no single server segment matches \(edit.segment.title ?? "nil")")
+                return nil
+            }
+            edit.profile.segmentIndex = serverIndex
+            return edit.profile
+        }
         guard !profiles.isEmpty else {
             completion(false)
             return
@@ -438,6 +454,13 @@ extension TRPTimelineItineraryViewModel {
     /// Items whose city resolution is pending are left as stored. Pure: no mutation, no I/O.
     internal func bookedActivityTimeEdits(in timeline: TRPTimeline,
                                           itinerary itineraryModel: TRPItineraryWithActivities) -> [TRPCreateEditTimelineSegmentProfile] {
+        return bookedActivityTimeEditsBySegment(in: timeline, itinerary: itineraryModel).map { $0.profile }
+    }
+
+    /// `bookedActivityTimeEdits` with the stored segment each edit is for. Pure: no mutation, no I/O.
+    private func bookedActivityTimeEditsBySegment(in timeline: TRPTimeline,
+                                                  itinerary itineraryModel: TRPItineraryWithActivities)
+        -> [(segment: TRPTimelineSegment, profile: TRPCreateEditTimelineSegmentProfile)] {
         guard let segments = timeline.tripProfile?.segments,
               let tripItems = itineraryModel.tripItems, !tripItems.isEmpty else {
             return []
@@ -445,7 +468,7 @@ extension TRPTimelineItineraryViewModel {
 
         let pairing = BookedActivityPairing.pairBooked(tripItems: tripItems, segments: segments)
 
-        var profiles: [TRPCreateEditTimelineSegmentProfile] = []
+        var edits: [(segment: TRPTimelineSegment, profile: TRPCreateEditTimelineSegmentProfile)] = []
         for pair in pairing.pairs where !tripItems[pair.incomingIndex].isCityResolutionPending {
             let segment = segments[pair.storedIndex]
             let tripItem = tripItems[pair.incomingIndex]
@@ -466,9 +489,9 @@ extension TRPTimelineItineraryViewModel {
             profile.startDate = desiredStart
             profile.endDate = desiredEnd
             profile.additionalData = data
-            profiles.append(profile)
+            edits.append((segment, profile))
         }
-        return profiles
+        return edits
     }
 
     private func editSegmentProfilesSequentially(_ profiles: [TRPCreateEditTimelineSegmentProfile], index: Int, mutated: Bool, completion: @escaping (Bool) -> Void) {
@@ -763,7 +786,13 @@ extension TRPTimelineItineraryViewModel {
     }
 
     /// Refetches and redraws the timeline; a successful fetch clears the stale mark unless a newer change set it.
+    /// A response is dropped when a later timeline fetch has started meanwhile: it hides the loaders and calls
+    /// `completion` but neither redraws nor clears the stale mark. Starts on the main queue.
     internal func fetchAndRefreshTimeline(completion: ((Bool) -> Void)?) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.fetchAndRefreshTimeline(completion: completion) }
+            return
+        }
         guard let tripHash = timeline?.tripHash else {
             delegate?.viewModel(showPreloader: false)
             delegate?.timelineItineraryViewModel(showLottieLoading: false)
@@ -772,8 +801,19 @@ extension TRPTimelineItineraryViewModel {
         }
 
         let staleTicket = timelineStaleness.fetchTicket()
+        let fetchNumber = timelineFetchSequencer.fetchStarted()
         timelineRepository.fetchTimeline(tripHash: tripHash) { [weak self] result in
             guard let self = self else { return }
+
+            guard self.timelineFetchSequencer.isLatest(fetchNumber) else {
+                print("🔄 [Refresh] Dropped a timeline response superseded by a newer fetch")
+                DispatchQueue.main.async {
+                    self.delegate?.viewModel(showPreloader: false)
+                    self.delegate?.timelineItineraryViewModel(showLottieLoading: false)
+                    completion?(true)
+                }
+                return
+            }
 
             switch result {
             case .success(var updatedTimeline):
@@ -822,30 +862,26 @@ extension TRPTimelineItineraryViewModel {
         return "\(datePart) \(hourStr):\(minuteStr)"
     }
 
-    /// Syncs the TimelineDate segment's date range with the itinerary's, updating via API on mismatch.
-    internal func syncTimelineDateRange() {
-        print("📅 [Sync] syncTimelineDateRange() called")
-
-        guard let itineraryModel = itineraryModel else {
-            print("📅 [Sync] Early return: itineraryModel is nil")
-            return
-        }
+    /// Sets the TimelineDate segment's range to `itineraryModel`'s days locally and returns the edit that writes it to
+    /// the server, or nil when the range already matches or there is nothing to edit. Sends nothing itself.
+    internal func applyTimelineDateRange(of itineraryModel: TRPItineraryWithActivities) -> TRPCreateEditTimelineSegmentProfile? {
+        print("📅 [Sync] applyTimelineDateRange() called")
 
         guard let tripHash = getTripHash() else {
             print("📅 [Sync] Early return: tripHash is nil")
-            return
+            return nil
         }
 
         guard var segments = timeline?.tripProfile?.segments else {
             print("📅 [Sync] Early return: segments is nil")
-            return
+            return nil
         }
 
         guard let timelineDateIndex = segments.firstIndex(where: {
             $0.title == "TimelineDate" && $0.available == false
         }) else {
             print("📅 [Sync] TimelineDate segment not found")
-            return
+            return nil
         }
 
         let timelineDateSegment = segments[timelineDateIndex]
@@ -853,7 +889,6 @@ extension TRPTimelineItineraryViewModel {
         print("📅 [Sync] Current TimelineDate: \(timelineDateSegment.startDate ?? "nil") - \(timelineDateSegment.endDate ?? "nil")")
         print("📅 [Sync] Itinerary dates: \(itineraryModel.startDatetime) - \(itineraryModel.endDatetime)")
 
-        // startDate → "yyyy-MM-dd 00:00", endDate → "yyyy-MM-dd 23:59".
         let startDateWithTime = formatDateWithTime(itineraryModel.startDatetime, hour: 0, minute: 0)
         let endDateWithTime = formatDateWithTime(itineraryModel.endDatetime, hour: 23, minute: 59)
 
@@ -864,12 +899,11 @@ extension TRPTimelineItineraryViewModel {
 
         guard needsUpdate else {
             print("📅 [Sync] Dates match, no update needed")
-            return
+            return nil
         }
 
         print("📅 [Sync] Dates don't match, updating TimelineDate segment...")
 
-        // Optimistic local update first, then fire-and-forget API update below.
         var updatedSegment = timelineDateSegment
         updatedSegment.startDate = startDateWithTime
         updatedSegment.endDate = endDateWithTime
@@ -887,16 +921,7 @@ extension TRPTimelineItineraryViewModel {
         let profile = TRPCreateEditTimelineSegmentProfile(from: updatedSegment, tripHash: tripHash, segmentIndex: timelineDateIndex)
         profile.startDate = startDateWithTime
         profile.endDate = endDateWithTime
-
-        let repository = TRPTimelineRepository()
-        repository.createEditTimelineSegment(profile: profile) { result in
-            switch result {
-            case .success:
-                print("📅 [Background Update] TimelineDate segment updated successfully")
-            case .failure(let error):
-                print("📅 [Background Update] Failed to update TimelineDate segment: \(error)")
-            }
-        }
+        return profile
     }
 
     // MARK: - Unified segment-removal cascade
@@ -915,11 +940,24 @@ extension TRPTimelineItineraryViewModel {
         }
     }
 
-    /// TimelineDate is never removed (its range is EDITed by `syncTimelineDateRange`); only content-carrying segment types are deletable.
+    /// What the reconcile cascade leaves behind: the server-order mirror after its DELETEs, and whether a DELETE failed,
+    /// in which case the server may have applied it anyway and the mirror is not trusted for index-based writes.
+    internal struct ReconcileOutcome {
+        let serverSegments: [TRPTimelineSegment]
+        let hadFailedDelete: Bool
+    }
+
+    /// TimelineDate is never removed (its range is EDITed by `applyTimelineDateRange`); only content-carrying segment types are deletable.
     private func isSegmentEligibleForRemoval(_ segment: TRPTimelineSegment) -> Bool {
         if segment.title == "TimelineDate" && segment.available == false { return false }
         let deletable: [TRPTimelineSegmentType] = [.bookedActivity, .reservedActivity, .manualPoi, .itinerary]
         return deletable.contains(segment.segmentType)
+    }
+
+    /// Whether a segment is judged against the host's cities and days. Only booked activities come from the host;
+    /// everything else belongs to the plan the user built and is never removed for falling outside the host scope.
+    private func isRemovableForHostScope(_ segment: TRPTimelineSegment) -> Bool {
+        return isSegmentEligibleForRemoval(segment) && segment.segmentType == .bookedActivity
     }
 
     /// Reserved activities the host now reports as booked in `tripItems`; each reserved segment consumes one
@@ -956,7 +994,7 @@ extension TRPTimelineItineraryViewModel {
         }
     }
 
-    /// Segments whose city is known and no longer in the host's incoming destinations. Pure: no mutation, no I/O.
+    /// Booked-activity segments whose city is known and no longer in the host's incoming destinations. Pure: no mutation, no I/O.
     ///
     /// A segment with no resolvable city is never a candidate: `populateCitiesInSegments` maps
     /// `tripProfile.segments[i]` onto `plans[i]`, and the two arrays don't line up (booked activities
@@ -981,7 +1019,7 @@ extension TRPTimelineItineraryViewModel {
 
         var out: [SegmentRemovalCandidate] = []
         for (index, segment) in segments.enumerated() {
-            guard isSegmentEligibleForRemoval(segment) else { continue }
+            guard isRemovableForHostScope(segment) else { continue }
             guard let city = segment.city, city.id > 0 else { continue }
 
             if !itineraryCityIds.contains(city.id) {
@@ -991,7 +1029,7 @@ extension TRPTimelineItineraryViewModel {
         return out
     }
 
-    /// Segments whose day falls outside the incoming `[startDatetime, endDatetime]` range. Compares the `yyyy-MM-dd` prefix lex-wise (the server format sorts correctly under string compare); unparseable dates are left alone. Pure: no mutation, no I/O.
+    /// Booked-activity segments whose day falls outside the incoming `[startDatetime, endDatetime]` range. Compares the `yyyy-MM-dd` prefix lex-wise (the server format sorts correctly under string compare); unparseable dates are left alone. Pure: no mutation, no I/O.
     internal func collectSegmentsOutOfDateRange(
         in segments: [TRPTimelineSegment],
         itinerary: TRPItineraryWithActivities
@@ -1001,7 +1039,7 @@ extension TRPTimelineItineraryViewModel {
 
         var out: [SegmentRemovalCandidate] = []
         for (index, segment) in segments.enumerated() {
-            guard isSegmentEligibleForRemoval(segment) else { continue }
+            guard isRemovableForHostScope(segment) else { continue }
             guard let raw = segment.startDate, raw.count >= 10 else { continue }
             let day = String(raw.prefix(10))
             if day < allowedStartDay || day > allowedEndDay {
@@ -1012,23 +1050,27 @@ extension TRPTimelineItineraryViewModel {
     }
 
     /// Single-pass reconciliation: union all removal reasons by index, apply one optimistic local remove + one refresh, then run one sequential DELETE cascade. The only segment-deletion entry point in SDK init — parallel cascades would race on the backend's `segmentIndex` and corrupt the descending-delete invariant.
-    internal func reconcileSegmentsWithItinerary(completion: @escaping () -> Void) {
+    /// `completion` receives the segments the server holds afterwards, in server order, as far as the deletes tell, and
+    /// whether a DELETE failed.
+    internal func reconcileSegmentsWithItinerary(completion: @escaping (ReconcileOutcome) -> Void) {
         print("🔁 [Reconcile] reconcileSegmentsWithItinerary() called")
 
+        let serverSegments = timeline?.tripProfile?.segments ?? []
+        let unchanged = ReconcileOutcome(serverSegments: serverSegments, hadFailedDelete: false)
         guard let itinerary = itineraryModel else {
             print("🔁 [Reconcile] Early return: itineraryModel is nil")
-            completion()
+            completion(unchanged)
             return
         }
         guard var mutableTimeline = timeline,
               var segments = mutableTimeline.tripProfile?.segments else {
             print("🔁 [Reconcile] Early return: timeline or segments is nil")
-            completion()
+            completion(unchanged)
             return
         }
         guard let tripHash = getTripHash() else {
             print("🔁 [Reconcile] Early return: tripHash is nil")
-            completion()
+            completion(unchanged)
             return
         }
 
@@ -1047,7 +1089,7 @@ extension TRPTimelineItineraryViewModel {
 
         guard !unified.isEmpty else {
             print("🔁 [Reconcile] No segments to remove, exiting")
-            completion()
+            completion(unchanged)
             return
         }
         print("🔁 [Reconcile] Found \(unified.count) unique segments to remove")
@@ -1063,19 +1105,25 @@ extension TRPTimelineItineraryViewModel {
         delegate?.timelineItineraryViewModel(didSilentlyUpdateTimeline: true)
         print("🔁 [Reconcile] Local removal applied, UI refreshed")
 
-        deleteSegmentsSequentially(unified, tripHash: tripHash, currentIndex: 0, completion: completion)
+        deleteSegmentsSequentially(unified, serverSegments: serverSegments, tripHash: tripHash, currentIndex: 0,
+                                   hadFailedDelete: false, completion: completion)
     }
 
     /// DELETEs segments one by one, waiting for each response. Caller must pass them highest-index-first (see `reconcileSegmentsWithItinerary`).
+    /// Each index sent is the candidate's `TimelineSegmentKey` resolved in `serverSegments`, the server-order mirror that
+    /// drops a segment only once its DELETE returns `.success(true)`; an unconfirmed or failed DELETE leaves the mirror as
+    /// is and is reported as `hadFailedDelete`. A candidate that resolves to no single segment is not deleted.
     private func deleteSegmentsSequentially(
         _ sorted: [SegmentRemovalCandidate],
+        serverSegments: [TRPTimelineSegment],
         tripHash: String,
         currentIndex: Int,
-        completion: @escaping () -> Void
+        hadFailedDelete: Bool,
+        completion: @escaping (ReconcileOutcome) -> Void
     ) {
         guard currentIndex < sorted.count else {
             print("🔁 [Background Delete] All segment deletions completed (\(sorted.count) total)")
-            completion()
+            completion(ReconcileOutcome(serverSegments: serverSegments, hadFailedDelete: hadFailedDelete))
             return
         }
 
@@ -1087,21 +1135,35 @@ extension TRPTimelineItineraryViewModel {
         case .cityRemoved:       reasonTag = "cityRemoved"
         case .outOfDateRange:    reasonTag = "outOfDateRange"
         }
-        print("🔁 [Background Delete] [\(currentIndex + 1)/\(sorted.count)] reason=\(reasonTag) index=\(candidate.index) title=\(candidate.segment.title ?? "nil")")
+        guard let serverIndex = TimelineSegmentKey(candidate.segment).resolvedIndex(in: serverSegments) else {
+            print("🔁 [Background Delete] [\(currentIndex + 1)/\(sorted.count)] reason=\(reasonTag) skipped: no single server segment matches")
+            hasUnrefreshedSyncChanges = true
+            deleteSegmentsSequentially(sorted, serverSegments: serverSegments, tripHash: tripHash,
+                                       currentIndex: currentIndex + 1, hadFailedDelete: hadFailedDelete, completion: completion)
+            return
+        }
+        print("🔁 [Background Delete] [\(currentIndex + 1)/\(sorted.count)] reason=\(reasonTag) index=\(serverIndex) title=\(candidate.segment.title ?? "nil")")
 
-        timelineRepository.deleteTimelineSegment(tripHash: tripHash, segmentIndex: candidate.index) { [weak self] result in
+        timelineRepository.deleteTimelineSegment(tripHash: tripHash, segmentIndex: serverIndex) { [weak self] result in
             guard let self = self else { return }
 
+            var remaining = serverSegments
+            var failed = hadFailedDelete
             switch result {
-            case .success:
+            case .success(true):
                 self.hasUnrefreshedSyncChanges = true
-                print("🔁 [Background Delete] Success: index \(candidate.index)")
+                remaining.remove(at: serverIndex)
+                print("🔁 [Background Delete] Success: index \(serverIndex)")
+            case .success(false):
+                failed = true
+                print("🔁 [Background Delete] Not confirmed: index \(serverIndex)")
             case .failure(let error):
-                print("🔁 [Background Delete] Failed: index \(candidate.index), error: \(error)")
+                failed = true
+                print("🔁 [Background Delete] Failed: index \(serverIndex), error: \(error)")
             }
 
-            // Continue regardless of success/failure — partial progress beats aborting on a transient failure.
-            self.deleteSegmentsSequentially(sorted, tripHash: tripHash, currentIndex: currentIndex + 1, completion: completion)
+            self.deleteSegmentsSequentially(sorted, serverSegments: remaining, tripHash: tripHash,
+                                            currentIndex: currentIndex + 1, hadFailedDelete: failed, completion: completion)
         }
     }
 }

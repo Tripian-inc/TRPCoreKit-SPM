@@ -165,6 +165,9 @@ public class TRPTimelineItineraryViewModel {
     /// Set when a server change was not refetched; the next gated write refetches silently before it runs.
     internal var timelineStaleness = TimelineStaleness()
 
+    /// Numbers full timeline fetches so a response older than the latest started fetch is not applied.
+    internal var timelineFetchSequencer = TimelineFetchSequencer()
+
     /// True while the sync chain broadcasts its own generation result, so this view model's observer skips the loud refresh.
     internal var isBroadcastingOwnGeneration: Bool = false
 

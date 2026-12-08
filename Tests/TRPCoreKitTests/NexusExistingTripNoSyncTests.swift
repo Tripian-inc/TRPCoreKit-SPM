@@ -42,7 +42,7 @@ struct NexusExistingTripNoSyncTests {
         viewModel.timeline = timeline(segments: segments)
 
         await withCheckedContinuation { continuation in
-            viewModel.reconcileSegmentsWithItinerary { continuation.resume() }
+            viewModel.reconcileSegmentsWithItinerary { _ in continuation.resume() }
         }
 
         #expect(viewModel.timeline?.tripProfile?.segments.count == 2)

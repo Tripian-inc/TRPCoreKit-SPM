@@ -7,20 +7,87 @@
 
 import Foundation
 
+/// Fetches a superseded silent refresh may take in total before it gives up.
+private let supersededRefreshAttemptLimit = 3
+
 // MARK: - Silent Sync Chain
 
 extension TRPTimelineItineraryViewModel {
 
-    /// Runs the post-load sync (reconcile, booked times, missing booked activities) without loaders or error UI,
-    /// holding user writes until it ends and refetching once, silently, when it changed the server timeline.
-    internal func startSyncChain(itineraryModel: TRPItineraryWithActivities) {
+    /// Runs the post-load sync (date range, reconcile, booked times, missing booked activities) one step after the
+    /// other without loaders or error UI, holding user writes until it ends and refetching once, silently, when it
+    /// changed the server timeline. A `dateRangeEdit` is sent first and, whatever its outcome, the timeline is
+    /// refetched so the later index-based writes address the server's current order. A failed DELETE makes the chain
+    /// refetch again before the booked re-times. When such a refetch fails, or is still superseded after
+    /// `supersededRefreshAttemptLimit` fetches, the chain marks the timeline stale and ends without the writes after it.
+    internal func startSyncChain(itineraryModel: TRPItineraryWithActivities,
+                                 dateRangeEdit: TRPCreateEditTimelineSegmentProfile? = nil) {
         syncGate.syncStarted()
-        reconcileSegmentsWithItinerary { [weak self] in
+        guard let dateRangeEdit else {
+            reconcileAndSyncBookedActivities(itineraryModel: itineraryModel)
+            return
+        }
+        timelineRepository.createEditTimelineSegment(profile: dateRangeEdit) { [weak self] result in
             guard let self = self else { return }
-            print("🔁 [Reconcile] Cascade completed, syncing booked activity times")
-            self.syncBookedActivityTimesThenAddMissing(from: itineraryModel) { [weak self] in
-                self?.finishSyncChain()
+            if case .success = result {
+                print("📅 [Sync] TimelineDate updated, refetching before reconcile")
+            } else {
+                print("📅 [Sync] TimelineDate update failed, refetching before reconcile")
             }
+            self.refetchBeforeIndexedWrites { [weak self] in
+                self?.reconcileAndSyncBookedActivities(itineraryModel: itineraryModel)
+            }
+        }
+    }
+
+    private func reconcileAndSyncBookedActivities(itineraryModel: TRPItineraryWithActivities) {
+        reconcileSegmentsWithItinerary { [weak self] outcome in
+            guard let self = self else { return }
+            let syncBookedTimes = { [weak self] (serverSegments: [TRPTimelineSegment]) in
+                self?.syncBookedActivityTimesThenAddMissing(from: itineraryModel, serverSegments: serverSegments) { [weak self] in
+                    self?.finishSyncChain()
+                }
+            }
+            guard outcome.hadFailedDelete else {
+                print("🔁 [Reconcile] Cascade completed, syncing booked activity times")
+                syncBookedTimes(outcome.serverSegments)
+                return
+            }
+            print("🔁 [Reconcile] A delete failed, refetching before syncing booked activity times")
+            self.refetchBeforeIndexedWrites { [weak self] in
+                syncBookedTimes(self?.timeline?.tripProfile?.segments ?? [])
+            }
+        }
+    }
+
+    /// Refetches the timeline silently, retrying while superseded, and runs `writes` on the fresh timeline. When the
+    /// refetch fails or stays superseded, marks the timeline stale and ends the chain without running `writes`.
+    private func refetchBeforeIndexedWrites(_ writes: @escaping () -> Void) {
+        silentlyRefreshTimelineRetryingSuperseded { [weak self] result in
+            guard let self = self else { return }
+            guard case .success = result else {
+                print("📅 [Sync] Refetch before index-based writes failed, ending sync without them")
+                self.hasUnrefreshedSyncChanges = false
+                self.timelineStaleness.markStale()
+                self.finishSyncChain()
+                return
+            }
+            writes()
+        }
+    }
+
+    /// `silentlyRefreshTimeline`, started again while its response is superseded, up to `supersededRefreshAttemptLimit`
+    /// fetches in total; the last result is passed on. `completion` runs on the main queue.
+    private func silentlyRefreshTimelineRetryingSuperseded(attempt: Int = 1,
+                                                           completion: @escaping (Result<Void, Error>) -> Void) {
+        silentlyRefreshTimeline { [weak self] result in
+            guard let self = self else { return }
+            if case .failure(let error) = result, error is TimelineRefreshSupersededError,
+               attempt < supersededRefreshAttemptLimit {
+                self.silentlyRefreshTimelineRetryingSuperseded(attempt: attempt + 1, completion: completion)
+                return
+            }
+            completion(result)
         }
     }
 
@@ -39,8 +106,9 @@ extension TRPTimelineItineraryViewModel {
     }
 
     /// Refetches the timeline and redraws it in place, showing and hiding no loader. A failed fetch keeps the shown
-    /// timeline and marks it stale; a successful one clears the stale mark unless a newer change set it. `completion`
-    /// runs on the main queue.
+    /// timeline and marks it stale; a successful one clears the stale mark unless a newer change set it. A response that
+    /// arrives after a later timeline fetch has started is dropped and reported as `TimelineRefreshSupersededError`,
+    /// leaving the stale mark to that later fetch. `completion` runs on the main queue.
     internal func silentlyRefreshTimeline(completion: @escaping (Result<Void, Error>) -> Void) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in self?.silentlyRefreshTimeline(completion: completion) }
@@ -56,8 +124,15 @@ extension TRPTimelineItineraryViewModel {
         }
 
         let ticket = timelineStaleness.fetchTicket()
+        let fetchNumber = timelineFetchSequencer.fetchStarted()
         timelineRepository.fetchTimeline(tripHash: tripHash) { [weak self] result in
             guard let self = self else { return }
+
+            guard self.timelineFetchSequencer.isLatest(fetchNumber) else {
+                print("🔁 [Sync] Silent refresh superseded by a newer fetch, response dropped")
+                DispatchQueue.main.async { completion(.failure(TimelineRefreshSupersededError())) }
+                return
+            }
 
             switch result {
             case .success(var updatedTimeline):
@@ -88,13 +163,27 @@ extension TRPTimelineItineraryViewModel {
         }
     }
 
-    /// Succeeds at once when the timeline is not stale; otherwise refetches it silently first. Main queue only.
+    /// Succeeds at once when the timeline is not stale; otherwise refetches it silently first, checking again when that
+    /// refetch is superseded by a newer one. After `supersededRefreshAttemptLimit` superseded fetches it fails with
+    /// `TimelineRefreshSupersededError` and leaves the timeline stale. Main queue only.
     internal func refreshTimelineIfStale(completion: @escaping (Result<Void, Error>) -> Void) {
+        refreshTimelineIfStale(attempt: 1, completion: completion)
+    }
+
+    private func refreshTimelineIfStale(attempt: Int, completion: @escaping (Result<Void, Error>) -> Void) {
         guard timelineStaleness.isStale else {
             completion(.success(()))
             return
         }
-        silentlyRefreshTimeline(completion: completion)
+        silentlyRefreshTimeline { [weak self] result in
+            guard let self = self else { return }
+            if case .failure(let error) = result, error is TimelineRefreshSupersededError,
+               attempt < supersededRefreshAttemptLimit {
+                self.refreshTimelineIfStale(attempt: attempt + 1, completion: completion)
+                return
+            }
+            completion(result)
+        }
     }
 
     /// Called when the timeline screen closes: drops held writes (their loaders are hidden by `onDrop`) and detaches the

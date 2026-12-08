@@ -162,6 +162,25 @@ struct TimelineStaleness {
     }
 }
 
+/// Orders full timeline fetches: each fetch takes a number when it starts, and its response may be applied only while
+/// no later fetch has started. Main-thread confined.
+struct TimelineFetchSequencer {
+    private(set) var latestStarted = 0
+
+    mutating func fetchStarted() -> Int {
+        latestStarted += 1
+        return latestStarted
+    }
+
+    /// True when no fetch started after the one that took `number`.
+    func isLatest(_ number: Int) -> Bool {
+        return number == latestStarted
+    }
+}
+
+/// Reported by a silent refresh whose response was not applied because a later fetch started before it arrived.
+struct TimelineRefreshSupersededError: Error {}
+
 /// Reported to a held write's caller when its target no longer exists after the sync; callers hide their loader and show nothing.
 struct TimelineWriteDroppedError: Error {}
 

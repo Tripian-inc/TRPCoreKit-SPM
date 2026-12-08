@@ -77,16 +77,27 @@ struct BookedActivityPairingTests {
         #expect(result.unmatchedStored.isEmpty)
     }
 
-    @Test("Reserved pairs with same key incoming on a different day when no same day item exists")
-    func testReservedPairsWithSameKeyIncomingOnDifferentDayWhenNoSameDayItemExists() {
+    @Test("Reserved does not pair with a same key incoming item on a different day")
+    func testReservedDoesNotPairWithSameKeyIncomingOnDifferentDay() {
         let incoming = Entry(index: 0, key: "100", lineId: nil, cityId: nil, day: "2026-10-22 09:00")
         let reserved = Entry(index: 0, key: "100", lineId: nil, cityId: nil, day: "2026-10-21 09:00")
 
         let result = BookedActivityPairing.pairReserved(incoming: [incoming], booked: [], reserved: [reserved])
 
-        #expect(result.pairs == [Pair(incomingIndex: 0, storedIndex: 0)])
-        #expect(result.unmatchedIncoming.isEmpty)
-        #expect(result.unmatchedStored.isEmpty)
+        #expect(result.pairs.isEmpty)
+        #expect(result.unmatchedIncoming == [0])
+        #expect(result.unmatchedStored == [0])
+    }
+
+    @Test("Reserved with no day does not pair with a dated incoming item")
+    func testReservedWithNoDayDoesNotPairWithDatedIncoming() {
+        let incoming = Entry(index: 0, key: "100", lineId: nil, cityId: nil, day: "2026-10-22 09:00")
+        let reserved = Entry(index: 0, key: "100", lineId: nil, cityId: nil, day: nil)
+
+        let result = BookedActivityPairing.pairReserved(incoming: [incoming], booked: [], reserved: [reserved])
+
+        #expect(result.pairs.isEmpty)
+        #expect(result.unmatchedStored == [0])
     }
 
     @Test("Two reserved with one incoming leaves one reserved unmatched")

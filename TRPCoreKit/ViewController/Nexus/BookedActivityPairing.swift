@@ -67,7 +67,7 @@ struct BookedActivityPairing {
     }
 
     /// Pairs stored reserved segments with the incoming items no booked segment holds (see `pairBooked`),
-    /// by product key, preferring an item on the same day and otherwise any item of that product.
+    /// by product key and day: a reserved segment pairs only with an item of its product on the same day.
     /// Each reserved segment consumes one item; `unmatchedIncoming` excludes the items held by booked segments.
     static func pairReserved(incoming: [Entry], booked: [Entry], reserved: [Entry]) -> Result {
         let held = Set(pairBooked(incoming: incoming, stored: booked).pairs.map(\.incomingIndex))
@@ -80,7 +80,6 @@ struct BookedActivityPairing {
             state.match(storedFilter: { _ in true }) { stored, incoming in
                 stored.day != nil && stored.day == incoming.day
             }
-            state.match(storedFilter: { _ in true }) { _, _ in true }
             return state.pairs
         }
     }

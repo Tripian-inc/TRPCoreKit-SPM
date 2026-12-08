@@ -250,7 +250,8 @@ final class TimelineSilentSyncViewModelTests: XCTestCase {
         XCTAssertEqual(repository.deletedIndexes, [1])
         XCTAssertFalse(spy.hasErrorUI, "errors \(spy.errors) messages \(spy.messages)")
         XCTAssertEqual(spy.loaderCallCount, 0)
-        XCTAssertEqual(repository.fetchCount, 0, "a failed write changed nothing on the server")
+        XCTAssertEqual(repository.fetchCount, 1, "a failed delete is refetched before any index-based write")
+        XCTAssertTrue(model.timelineStaleness.isStale)
         XCTAssertFalse(model.syncGate.isBusy)
     }
 
