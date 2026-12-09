@@ -26,7 +26,7 @@ private final class CapturingURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
-/// Feeds the padded box of `TRPPlaceSearchArea` into the RestKit typed autocomplete request and reads the `locationrestriction` it would send.
+/// Feeds the padded box of `TRPPlaceSearchArea` through `TRPLodgingFirstPlaceSearch.restKitRequest` and reads the `locationrestriction` it would send.
 @Suite("Place Search Request End To End Tests", .serialized)
 struct TRPPlaceSearchRequestEndToEndTests {
 
@@ -43,11 +43,11 @@ struct TRPPlaceSearchRequestEndToEndTests {
             CapturingURLProtocol.capturedURLs = []
         }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            TRPRestKit().googleAutoComplete(key: "test-key",
-                                            text: "hotel",
-                                            boundarySW: box.southWest,
-                                            boundaryNE: box.northEast,
-                                            types: []) { _, _ in continuation.resume() }
+            TRPLodgingFirstPlaceSearch.restKitRequest(key: "test-key",
+                                                      text: "hotel",
+                                                      southWest: box.southWest,
+                                                      northEast: box.northEast,
+                                                      types: []) { _, _ in continuation.resume() }
         }
         let url = try #require(CapturingURLProtocol.capturedURLs.first)
         let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?

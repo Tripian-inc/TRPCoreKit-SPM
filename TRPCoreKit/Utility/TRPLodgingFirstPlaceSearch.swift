@@ -105,6 +105,8 @@ final class TRPLodgingFirstPlaceSearch {
         return .success(data as? [TRPGooglePlace] ?? [])
     }
 
+    /// Sends `southWest` and `northEast` to Google as `rectangle:south,west|north,east`; RestKit writes its `boundaryNE`
+    /// argument first and its `boundarySW` argument second.
     static func restKitRequest(key: String,
                                text: String,
                                southWest: TRPLocation?,
@@ -113,8 +115,8 @@ final class TRPLodgingFirstPlaceSearch {
                                completion: @escaping (Any?, NSError?) -> Void) {
         TRPRestKit().googleAutoComplete(key: key,
                                         text: text,
-                                        boundarySW: southWest,
-                                        boundaryNE: northEast,
+                                        boundarySW: northEast,
+                                        boundaryNE: southWest,
                                         types: types,
                                         completion: completion)
     }
