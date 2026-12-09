@@ -455,15 +455,18 @@ extension TRPTimelineItineraryViewModel {
 
     // MARK: - Date Calculations
 
-    /// Prioritizes the TimelineDate segment, falling back to scanning all segments for min/max.
+    /// Prioritizes the TimelineDate segment, widened to the start day of every other profile segment (see
+    /// `TimelinePlanScopeMerger.displayedDateRange`), falling back to scanning all segments for min/max.
     internal func getTimelineDateBoundaries() -> (startDate: Date, endDate: Date)? {
         guard let timeline = timeline else { return nil }
 
         if let profileSegments = timeline.tripProfile?.segments {
             for segment in profileSegments {
                 if isTimelineDateSegment(segment) {
-                    if let startDateStr = segment.startDate,
-                       let endDateStr = segment.endDate {
+                    if let sentinelStart = segment.startDate,
+                       let sentinelEnd = segment.endDate {
+                        let (startDateStr, endDateStr) = TimelinePlanScopeMerger.displayedDateRange(
+                            start: sentinelStart, end: sentinelEnd, segments: profileSegments)
                         let startDate = Date.fromString(startDateStr, format: "yyyy-MM-dd HH:mm") ??
                                        Date.fromString(startDateStr, format: "yyyy-MM-dd HH:mm:ss")
                         let endDate = Date.fromString(endDateStr, format: "yyyy-MM-dd HH:mm") ??

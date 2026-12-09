@@ -20,6 +20,7 @@ extension TRPTimelineItineraryViewModel {
     /// refetched so the later index-based writes address the server's current order. A failed DELETE makes the chain
     /// refetch again before the booked re-times. When such a refetch fails, or is still superseded after
     /// `supersededRefreshAttemptLimit` fetches, the chain marks the timeline stale and ends without the writes after it.
+    /// A `dateRangeEdit` the server does not confirm leaves the timeline stale when the chain ends.
     internal func startSyncChain(itineraryModel: TRPItineraryWithActivities,
                                  dateRangeEdit: TRPCreateEditTimelineSegmentProfile? = nil) {
         syncGate.syncStarted()
@@ -29,23 +30,27 @@ extension TRPTimelineItineraryViewModel {
         }
         timelineRepository.createEditTimelineSegment(profile: dateRangeEdit) { [weak self] result in
             guard let self = self else { return }
-            if case .success = result {
+            let rangeConfirmed: Bool
+            if case .success(true) = result {
+                rangeConfirmed = true
                 print("📅 [Sync] TimelineDate updated, refetching before reconcile")
             } else {
+                rangeConfirmed = false
                 print("📅 [Sync] TimelineDate update failed, refetching before reconcile")
             }
             self.refetchBeforeIndexedWrites { [weak self] in
-                self?.reconcileAndSyncBookedActivities(itineraryModel: itineraryModel)
+                self?.reconcileAndSyncBookedActivities(itineraryModel: itineraryModel, leavingTimelineStale: !rangeConfirmed)
             }
         }
     }
 
-    private func reconcileAndSyncBookedActivities(itineraryModel: TRPItineraryWithActivities) {
+    private func reconcileAndSyncBookedActivities(itineraryModel: TRPItineraryWithActivities,
+                                                  leavingTimelineStale: Bool = false) {
         reconcileSegmentsWithItinerary { [weak self] outcome in
             guard let self = self else { return }
             let syncBookedTimes = { [weak self] (serverSegments: [TRPTimelineSegment]) in
                 self?.syncBookedActivityTimesThenAddMissing(from: itineraryModel, serverSegments: serverSegments) { [weak self] in
-                    self?.finishSyncChain()
+                    self?.finishSyncChain(leavingTimelineStale: leavingTimelineStale)
                 }
             }
             guard outcome.hadFailedDelete else {
@@ -91,17 +96,26 @@ extension TRPTimelineItineraryViewModel {
         }
     }
 
-    private func finishSyncChain() {
+    /// Refreshes the timeline when the chain changed it, then releases held writes. `leavingTimelineStale` marks the
+    /// timeline stale after that refresh so the next held or user write refetches first.
+    private func finishSyncChain(leavingTimelineStale: Bool = false) {
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in self?.finishSyncChain() }
+            DispatchQueue.main.async { [weak self] in self?.finishSyncChain(leavingTimelineStale: leavingTimelineStale) }
             return
+        }
+        let release = { [weak self] in
+            guard let self = self else { return }
+            if leavingTimelineStale {
+                self.timelineStaleness.markStale()
+            }
+            self.syncGate.syncFinished()
         }
         guard hasUnrefreshedSyncChanges else {
-            syncGate.syncFinished()
+            release()
             return
         }
-        silentlyRefreshTimeline { [weak self] _ in
-            self?.syncGate.syncFinished()
+        silentlyRefreshTimeline { _ in
+            release()
         }
     }
 

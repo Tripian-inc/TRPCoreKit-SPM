@@ -1,10 +1,3 @@
-//
-//  TimelinePlanScopeMerger.swift
-//  TRPCoreKit
-//
-//  Copyright © 2026 Tripian Inc. All rights reserved.
-//
-
 import Foundation
 import TRPFoundationKit
 
@@ -49,6 +42,24 @@ enum TimelinePlanScopeMerger {
             guard segment.segmentType != .bookedActivity else { return [] }
             return [day(of: segment.startDate)].compactMap { $0 }
         }
+    }
+
+    /// The day range the day list shows: `start` and `end`, the date-range segment's ends, widened to the start day of
+    /// every other segment in `segments` so no item sits on an unlisted day. A widened end reads `yyyy-MM-dd 00:00` or
+    /// `yyyy-MM-dd 23:59`; an end that needs no widening is returned unchanged.
+    static func displayedDateRange(start: String, end: String, segments: [TRPTimelineSegment]) -> (start: String, end: String) {
+        let itemDays = segments
+            .filter { !isDateRange($0) }
+            .compactMap { day(of: $0.additionalData?.startDatetime ?? $0.startDate) }
+            .filter { CityDayClock.tripDay(fromYMD: $0) != nil }
+        var range = (start: start, end: end)
+        if let startDay = day(of: start), let earliest = itemDays.min(), earliest < startDay {
+            range.start = "\(earliest) 00:00"
+        }
+        if let endDay = day(of: end), let latest = itemDays.max(), latest > endDay {
+            range.end = "\(latest) 23:59"
+        }
+        return range
     }
 
     private static func isDateRange(_ segment: TRPTimelineSegment) -> Bool {

@@ -306,6 +306,59 @@ final class Finding57SyncChainOrderTests: XCTestCase {
         XCTAssertTrue(F57.dayKeys(model).contains("2026-07-08"))
     }
 
+    private func lateManualItem() -> TRPTimelineSegment {
+        F57.manualActivity("M", start: "2026-07-08 10:00", end: "2026-07-08 12:00")
+    }
+
+    private func openWithFailedRangePutAndOldServerRange(delegate: TRPTimelineItineraryViewModelDelegate) {
+        repository.createEditResult = .failure(GeneralError.customMessage("put failed"))
+        model = F57.makeViewModel(F57.timeline([]), repository: repository, defaultsSuite: suite)
+        model.delegate = delegate
+        model.applyFetchedTimeline(F57.timeline([lateManualItem()]), itineraryModel: F57.itinerary())
+        waitForParkedFetches(1)
+        XCTAssertEqual(repository.createdProfiles.first?.endDate, "2026-07-08 23:59")
+
+        repository.release(0, with: serverTimeline([lateManualItem()], end: "2026-07-05 23:59"))
+        waitForSyncEnd()
+    }
+
+    func testAFailedRangePutWithASuccessfulRefetchStillListsTheDayOfAManualItemOutsideTheServerRange() {
+        let spy = SilentSyncDelegateSpy()
+        openWithFailedRangePutAndOldServerRange(delegate: spy)
+
+        XCTAssertEqual(repository.events, ["PUT", "GET"])
+        XCTAssertEqual(model.timeline?.tripProfile?.segments.first?.endDate, "2026-07-05 23:59")
+        XCTAssertEqual(F57.dayKeys(model), ["2026-07-01", "2026-07-02", "2026-07-03", "2026-07-04",
+                                            "2026-07-05", "2026-07-06", "2026-07-07", "2026-07-08"])
+        F57.selectDay("2026-07-08", in: model)
+        XCTAssertEqual(F57.listedItems(model).compactMap { $0.title }, ["Tour M"])
+        XCTAssertFalse(spy.hasErrorUI, "errors \(spy.errors) messages \(spy.messages)")
+        XCTAssertTrue(model.timelineStaleness.isStale)
+    }
+
+    func testAfterAFailedRangePutTheNextUserWriteRefetchesFirstAndTheManualDayStaysListed() {
+        let spy = SilentSyncDelegateSpy()
+        openWithFailedRangePutAndOldServerRange(delegate: spy)
+
+        var wrote = false
+        model.runGatedWrite(onDrop: {}, onRefreshFailure: { _ in }) { finished in
+            wrote = true
+            finished()
+        }
+        XCTAssertFalse(wrote)
+        waitForParkedFetches(2)
+        guard repository.parkedFetchCount == 2 else { return }
+
+        repository.release(1, with: serverTimeline([lateManualItem()], end: "2026-07-05 23:59"))
+        F57.spin { wrote }
+
+        XCTAssertTrue(wrote)
+        XCTAssertEqual(repository.events, ["PUT", "GET", "GET"])
+        XCTAssertTrue(F57.dayKeys(model).contains("2026-07-08"))
+        XCTAssertFalse(model.timelineStaleness.isStale)
+        XCTAssertFalse(spy.hasErrorUI, "errors \(spy.errors) messages \(spy.messages)")
+    }
+
     func testASupersededSilentRefreshIsDroppedAndReportedAsSuperseded() {
         model = F57.makeViewModel(F57.timeline([bookedA(inSync: true)]), repository: repository, defaultsSuite: suite)
         var outcome: Result<Void, Error>?

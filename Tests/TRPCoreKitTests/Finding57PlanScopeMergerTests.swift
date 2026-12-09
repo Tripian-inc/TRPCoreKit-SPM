@@ -112,4 +112,53 @@ final class Finding57PlanScopeMergerTests: XCTestCase {
 
         XCTAssertEqual(days, ["2026-07-01", "2026-07-05", "2026-07-03"])
     }
+
+    func testTheDisplayedRangeWidensBothEndsToItemDaysOutsideTheDateRange() {
+        let range = TimelinePlanScopeMerger.displayedDateRange(
+            start: "2026-07-01 00:00", end: "2026-07-05 23:59",
+            segments: [F57.sentinel(),
+                       F57.manualActivity("A", start: "2026-06-29 10:00", end: "2026-06-29 12:00"),
+                       F57.bookedActivity("B", start: "2026-07-08 10:00", end: "2026-07-08 12:00")])
+
+        XCTAssertEqual(range.start, "2026-06-29 00:00")
+        XCTAssertEqual(range.end, "2026-07-08 23:59")
+    }
+
+    func testTheDisplayedRangeIsUnchangedWhenEveryItemIsInsideIt() {
+        let range = TimelinePlanScopeMerger.displayedDateRange(
+            start: "2026-07-01 08:30", end: "2026-07-05 18:00",
+            segments: [F57.sentinel(),
+                       F57.manualActivity("A", start: "2026-07-01 10:00", end: "2026-07-01 12:00"),
+                       F57.manualActivity("B", start: "2026-07-05 10:00", end: "2026-07-05 12:00")])
+
+        XCTAssertEqual(range.start, "2026-07-01 08:30")
+        XCTAssertEqual(range.end, "2026-07-05 18:00")
+    }
+
+    func testTheDisplayedRangeIgnoresTheDateRangeSegmentAndUnreadableItemDates() {
+        let unreadable = F57.manualActivity("A", start: "2026-07-03 10:00", end: "2026-07-03 12:00")
+        unreadable.startDate = "garbage-value"
+        unreadable.additionalData?.startDatetime = "garbage-value"
+        let undated = F57.manualActivity("B", start: "2026-07-03 10:00", end: "2026-07-03 12:00")
+        undated.startDate = nil
+        undated.additionalData?.startDatetime = nil
+
+        let range = TimelinePlanScopeMerger.displayedDateRange(
+            start: "2026-07-01 00:00", end: "2026-07-05 23:59",
+            segments: [F57.sentinel(start: "2026-06-01 00:00", end: "2026-08-01 23:59"), unreadable, undated])
+
+        XCTAssertEqual(range.start, "2026-07-01 00:00")
+        XCTAssertEqual(range.end, "2026-07-05 23:59")
+    }
+
+    func testTheDisplayedRangeReadsTheItemDayFromItsActivityDataFirst() {
+        let item = F57.manualActivity("A", start: "2026-07-03 10:00", end: "2026-07-03 12:00")
+        item.additionalData?.startDatetime = "2026-07-09 10:00"
+
+        let range = TimelinePlanScopeMerger.displayedDateRange(
+            start: "2026-07-01 00:00", end: "2026-07-05 23:59", segments: [F57.sentinel(), item])
+
+        XCTAssertEqual(range.start, "2026-07-01 00:00")
+        XCTAssertEqual(range.end, "2026-07-09 23:59")
+    }
 }
