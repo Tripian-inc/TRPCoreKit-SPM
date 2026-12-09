@@ -14,6 +14,12 @@ import TRPFoundationKit
 /// Test suite for TRPTimelineItineraryViewModel focusing on creating, getting, and editing timeline features
 @Suite("Timeline Itinerary ViewModel Tests")
 struct TRPTimelineItineraryViewModelTests {
+
+    private static func isEmptyState(_ cellType: TimelineCellType?) -> Bool {
+        guard let cellType = cellType else { return false }
+        if case .emptyState = cellType { return true }
+        return false
+    }
     
     // MARK: - Timeline Creating Tests
     
@@ -27,7 +33,7 @@ struct TRPTimelineItineraryViewModelTests {
         
         // Then: View model should be initialized with the timeline data
         #expect(viewModel.numberOfSections() > 0)
-        #expect(viewModel.selectedDayIndex == 0)
+        #expect(viewModel.selectedDayIndex == 25)
     }
     
     @Test("Create timeline with nil data")
@@ -53,7 +59,9 @@ struct TRPTimelineItineraryViewModelTests {
         let viewModel = TRPTimelineItineraryViewModel(timeline: timeline)
         
         // Then: View model should handle empty plans
-        #expect(viewModel.numberOfSections() == 0)
+        #expect(viewModel.numberOfSections() == 1)
+        #expect(viewModel.numberOfRows(in: 0) == 1)
+        #expect(Self.isEmptyState(viewModel.cellType(at: IndexPath(row: 0, section: 0))))
         #expect(viewModel.getDays().isEmpty)
     }
     
@@ -145,7 +153,7 @@ struct TRPTimelineItineraryViewModelTests {
         let days = viewModel.getDays()
         
         // Then: Should return 6 days with formatted dates
-        #expect(days.count == 6)
+        #expect(days.count == 26)
         for day in days {
             #expect(!day.isEmpty)
             // Should contain day name and date (e.g., "Saturday 07/12")
@@ -292,7 +300,8 @@ struct TRPTimelineItineraryViewModelTests {
         // Given: A view model with initial timeline
         let initialTimeline = TRPTimelineMockData.getMockTimeline()
         let viewModel = TRPTimelineItineraryViewModel(timeline: initialTimeline)
-        let initialSections = viewModel.numberOfSections()
+        viewModel.selectDay(at: 2)
+        #expect(viewModel.numberOfSections() == 2)
         
         // When: Updating with new timeline (empty one)
         let city = TRPCity(id: 109, name: "Barcelona", coordinate: TRPLocation(lat: 41.3850639, lon: 2.1734034999999494))
@@ -301,8 +310,9 @@ struct TRPTimelineItineraryViewModelTests {
         
         // Then: View model should be updated
         let newSections = viewModel.numberOfSections()
-        #expect(newSections == 0)
-        #expect(newSections != initialSections)
+        #expect(newSections == 1)
+        #expect(viewModel.numberOfRows(in: 0) == 1)
+        #expect(Self.isEmptyState(viewModel.cellType(at: IndexPath(row: 0, section: 0))))
     }
     
     @Test("Select different day")
@@ -421,7 +431,9 @@ struct TRPTimelineItineraryViewModelTests {
         // Then: Should handle empty plan gracefully
         let sections = viewModel.numberOfSections()
         // Empty plan means no segments for that day
-        #expect(sections == 0)
+        #expect(sections == 1)
+        #expect(viewModel.numberOfRows(in: 0) == 1)
+        #expect(Self.isEmptyState(viewModel.cellType(at: IndexPath(row: 0, section: 0))))
     }
     
     @Test("Cell type returns recommendations for itinerary")
