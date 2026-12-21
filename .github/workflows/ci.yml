@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, nexus, ci/check-script]
+    branches: [main, nexus]
   workflow_dispatch:
 
 concurrency:
