@@ -19,8 +19,9 @@
 //     the LATEST end/service date across reservations PLUS 5 days, so ancillary
 //     services can be planned after the last booked reservation.
 //
-//  Booked activities are marked `isNoLocation` and sent without a coordinate; the
-//  backend places them in their city. A product or zone city missing from the cache is fetched
+//  A booked activity carries its product's coordinate when `bookedItemLocation(from:)` accepts it; without
+//  one it is marked `isNoLocation` and sent without a coordinate, and the backend places it in its
+//  city. A product or zone city missing from the cache is fetched
 //  once; a product city the endpoint rejects (4xx, unparsable response) is ignored and the item is
 //  placed by its zone. When any lookup the item's placement depends on (product, zone, city fetch)
 //  fails transiently, the item is kept with `isCityResolutionPending` (no segment, no re-time, no
@@ -36,10 +37,12 @@ import TRPFoundationKit
 
 enum NexusItineraryBuilder {
 
-    /// The parts of a tour-api product the builder uses; `durationMinutes` is nil when the product has none.
+    /// The parts of a tour-api product the builder uses; `durationMinutes` and `coordinate` are nil when the
+    /// product has none. `coordinate` is the raw product value, see `bookedItemLocation(from:)`.
     struct ProductFacts {
         let cityId: Int
         let durationMinutes: Int?
+        var coordinate: TRPLocation? = nil
     }
 
     /// How a failed remote lookup (product or city) is classified. `transient`: no connection, timeout,
@@ -139,7 +142,7 @@ enum NexusItineraryBuilder {
                 lookupProduct: { productId, completion in
                     TRPTourUseCases().executeLookupTourProduct(providerId: TripianProvider.nexus.id,
                                                                productId: productId) { result in
-                        completion(result.map { ProductFacts(cityId: $0.cityId, durationMinutes: $0.duration) })
+                        completion(result.map(ProductFacts.init(product:)))
                     }
                 },
                 city: { TRPCityCache.shared.getCity(byId: $0) },
@@ -406,16 +409,17 @@ enum NexusItineraryBuilder {
             let zone = p.destinationId.flatMap { zoneById[$0] }
             let lookupFailed = p.productId.map(failedProductIds.contains) ?? false
             let timing = activityTiming(for: p, durationMinutes: product?.durationMinutes)
+            let location = bookedItemLocation(from: product?.coordinate)
 
             func addPending(cityId: Int?) {
-                var activity = activityItem(for: p, timing: timing, cityId: cityId)
+                var activity = activityItem(for: p, timing: timing, location: location, cityId: cityId)
                 activity.isCityResolutionPending = true
                 activities.append(activity)
             }
 
             func addPlaced(cityId: Int, city: TRPCity) {
                 addDestination(cityId, city)
-                activities.append(activityItem(for: p, timing: timing, cityId: cityId))
+                activities.append(activityItem(for: p, timing: timing, location: location, cityId: cityId))
             }
 
             if let cityId = productCityId, let city = cityById(cityId) {
@@ -469,8 +473,31 @@ enum NexusItineraryBuilder {
         ))
     }
 
+    /// `coordinate` when it is a real position, else nil: finite, within the latitude/longitude ranges, and
+    /// with neither axis exactly 0, because `TourMapper` writes 0 for a missing axis.
+    private static func bookedItemLocation(from coordinate: TRPLocation?) -> TRPLocation? {
+        guard let coordinate = coordinate,
+              !coordinate.isMissingOrZero,
+              coordinate.lat != 0, coordinate.lon != 0,
+              (-90...90).contains(coordinate.lat),
+              (-180...180).contains(coordinate.lon) else { return nil }
+        return coordinate
+    }
+
+    /// The reservation's adult count, at least 1.
+    private static func adultCount(of reservation: NexusReservationDTO) -> Int {
+        max(1, reservation.paxAdults ?? 1)
+    }
+
+    /// The reservation's children plus babies; a missing or negative field counts as 0.
+    private static func childCount(of reservation: NexusReservationDTO) -> Int {
+        max(0, reservation.paxChildren ?? 0) + max(0, reservation.paxBabies ?? 0)
+    }
+
+    /// The booked activity of a reservation; a nil `location` marks it `isNoLocation` at (0, 0).
     private static func activityItem(for p: Parsed,
                                      timing: (start: String?, end: String?, duration: Double?),
+                                     location: TRPLocation?,
                                      cityId: Int?) -> TRPSegmentActivityItem {
         TRPSegmentActivityItem(
             activityId: p.productId,
@@ -480,14 +507,14 @@ enum NexusItineraryBuilder {
             description: p.reservation.nexusBookingInformation?.description,
             startDatetime: timing.start,
             endDatetime: timing.end,
-            coordinate: TRPLocation(lat: 0, lon: 0),
+            coordinate: location ?? TRPLocation(lat: 0, lon: 0),
             cancellation: p.reservation.nexusBookingInformation?.cancellationPolicyDescription,
-            adultCount: p.reservation.paxAdults ?? 1,
-            childCount: (p.reservation.paxChildren ?? 0) + (p.reservation.paxBabies ?? 0),
+            adultCount: adultCount(of: p.reservation),
+            childCount: childCount(of: p.reservation),
             bookingUrl: p.reservation.detailURL,
             duration: timing.duration,
             cityId: cityId,
-            isNoLocation: true,
+            isNoLocation: location == nil,
             lineId: p.reservation.juniperLineId
         )
     }
@@ -540,5 +567,12 @@ enum NexusItineraryBuilder {
             }
         }
         return "\(datePart) \(timePart)"
+    }
+}
+
+extension NexusItineraryBuilder.ProductFacts {
+
+    init(product: TRPTourProduct) {
+        self.init(cityId: product.cityId, durationMinutes: product.duration, coordinate: product.coordinate)
     }
 }

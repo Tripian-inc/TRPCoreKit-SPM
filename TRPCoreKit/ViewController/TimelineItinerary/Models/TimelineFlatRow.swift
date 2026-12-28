@@ -8,7 +8,7 @@ import TRPFoundationKit
 
 /// One row of the flat timeline: a city section lists its flexible activities, the
 /// starting point, then every timed row in start-time order with route separators
-/// between consecutive located rows.
+/// between consecutive routed rows (rows with a `routeWaypoint`).
 enum TimelineFlatRow {
     case flexibleActivity(TRPMergedTimelineItem)
     case startingPoint(name: String, coordinate: TRPLocation?, item: TRPMergedTimelineItem)
@@ -46,7 +46,8 @@ enum TimelineFlatRow {
             return ("start", coordinate)
 
         case .bookedActivity(let item, _):
-            guard !item.isNoLocation, let coordinate = item.coordinate, !coordinate.isMissingOrZero else { return nil }
+            guard !item.isBookedTimePending, !item.isNoLocation,
+                  let coordinate = item.coordinate, !coordinate.isMissingOrZero else { return nil }
             return ("g\(item.originalSegmentIndex)", coordinate)
 
         case .manualPoi(let item, _):
@@ -69,7 +70,8 @@ struct TimelineFlatSection {
 
 /// One run of routable rows of a flat section, in list order. A timed row without a location
 /// ends the run: the rows before it and the rows after it are routed as separate chains, so no
-/// leg is drawn across a place that cannot be placed. The starting point belongs to the first
+/// leg is drawn across a place that cannot be placed. A booked activity whose time is pending is
+/// skipped and does not end the run. The starting point belongs to the first
 /// run that has a located row. `key` identifies the chain by its waypoints and coordinates, so
 /// rows that only changed time reuse the legs already calculated.
 struct TimelineFlatRouteChain {
@@ -100,8 +102,8 @@ struct TimelineFlatRouteChain {
         self.locations = waypoints.map { $0.coordinate }
     }
 
-    /// The chains of one section: rows are split into runs at each timed row without a
-    /// location; runs with fewer than two waypoints are dropped.
+    /// The chains of one section: rows are split into runs at each row without a waypoint that
+    /// `breaksRouteChain`; runs with fewer than two waypoints are dropped.
     static func chains(cityId: Int?, rows: [TimelineFlatRow]) -> [TimelineFlatRouteChain] {
         var chains: [TimelineFlatRouteChain] = []
         var run: [(key: String, coordinate: TRPLocation)] = []
@@ -125,10 +127,12 @@ struct TimelineFlatRouteChain {
 
 extension TimelineFlatRow {
 
-    /// A timed row that has no coordinate to route through, so legs must not cross it.
+    /// Whether legs must not cross this row when it has no waypoint. False for a booked activity whose time is
+    /// pending: its place in the day is unknown, so the rows around it stay linked.
     var breaksRouteChain: Bool {
         switch self {
-        case .bookedActivity, .manualPoi, .planStep: return true
+        case .bookedActivity(let item, _): return !item.isBookedTimePending
+        case .manualPoi, .planStep: return true
         case .flexibleActivity, .startingPoint, .routeSeparator: return false
         }
     }
