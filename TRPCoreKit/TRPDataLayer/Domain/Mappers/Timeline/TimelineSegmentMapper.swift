@@ -47,7 +47,7 @@ final class TimelineSegmentMapper {
 
         // Map additional data for booked/reserved activities
         if let additionalData = restModel.additionalData {
-            profile.additionalData = mapAdditionalData(from: additionalData)
+            profile.additionalData = mapAdditionalData(from: additionalData, adults: restModel.adults, children: restModel.children)
         }
 
         if let accommondation = restModel.accommodation {
@@ -64,7 +64,7 @@ final class TimelineSegmentMapper {
         return restModels.compactMap { map($0) }
     }
 
-    private func mapAdditionalData(from data: TRPTimelineSegmentAdditionalData) -> TRPSegmentActivityItem {
+    private func mapAdditionalData(from data: TRPTimelineSegmentAdditionalData, adults: Int, children: Int) -> TRPSegmentActivityItem {
         // Map price if available (price and currency are separate fields)
         var price: TRPSegmentActivityPrice? = nil
         if let priceValue = data.price, let currency = data.currency {
@@ -81,8 +81,8 @@ final class TimelineSegmentMapper {
             endDatetime: data.endDatetime,
             coordinate: data.coordinate ?? TRPLocation(lat: 0, lon: 0),
             cancellation: data.cancellation,
-            adultCount: 1, // Default value - actual count is in segment.adults
-            childCount: 0, // Default value - actual count is in segment.children
+            adultCount: adults,
+            childCount: children,
             duration: data.duration,
             price: price,
             rating: data.rating,
