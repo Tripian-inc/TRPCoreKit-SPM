@@ -269,6 +269,16 @@ extension TRPTimelineItineraryViewModel {
             profile.excludedActivityIds = excludedActivityIds
         }
 
+        let profileSegments = timeline?.tripProfile?.segments ?? []
+        let anchors = TRPTimelineAnchorCollector.anchors(
+            in: profileSegments.isEmpty ? timeline?.segments ?? [] : profileSegments,
+            targetDay: String((profile.startDate ?? "").prefix(10)),
+            targetCityId: city.id
+        )
+        if !anchors.isEmpty {
+            profile.anchors = anchors
+        }
+
         timelineRepository.createEditTimelineSegment(profile: profile) { [weak self] result in
             guard let self = self else {
                 finished()

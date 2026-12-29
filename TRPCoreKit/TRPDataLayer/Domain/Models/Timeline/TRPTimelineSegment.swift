@@ -83,6 +83,9 @@ public class TRPCreateEditTimelineSegmentProfile: TRPTimelineSegment {
     public var tripHash: String = ""
     public var segmentIndex: Int?
 
+    /// Booked and reserved activities of the day a smart recommendation is planned around; nil on every other write.
+    public var anchors: [TRPSegmentAnchor]?
+
     /// Backend regeneration flag: 0 on create (no `segmentIndex`), 0 when updating a booked or reserved activity segment, 1 on every other update (itinerary, manual POI); assignments are ignored.
     public override var doNotGenerate: Int {
         get {

@@ -13,4 +13,13 @@ extension TRPLocation {
     public var isMissingOrZero: Bool {
         return (lat == 0 && lon == 0) || !lat.isFinite || !lon.isFinite
     }
+
+    /// True for a real position: finite, within the latitude/longitude ranges and with neither axis exactly 0,
+    /// because a missing axis is stored as 0.
+    var isRealPosition: Bool {
+        return !isMissingOrZero
+            && lat != 0 && lon != 0
+            && (-90...90).contains(lat)
+            && (-180...180).contains(lon)
+    }
 }

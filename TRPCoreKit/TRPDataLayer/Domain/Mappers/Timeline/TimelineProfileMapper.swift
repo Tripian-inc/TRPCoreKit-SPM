@@ -53,7 +53,16 @@ final class TimelineProfileMapper {
         if let segmentIndex = editTimelineProfile.segmentIndex {
             timelineSettings.segmentIndex = segmentIndex
         }
+        timelineSettings.anchors = editTimelineProfile.anchors?.map(mapAnchor)
         return timelineSettings
+    }
+
+    private func mapAnchor(_ anchor: TRPSegmentAnchor) -> TRPTimelineSegmentAnchor {
+        return TRPTimelineSegmentAnchor(activityId: anchor.activityId,
+                                        title: anchor.title,
+                                        startDatetime: anchor.startDatetime,
+                                        endDatetime: anchor.endDatetime,
+                                        coordinate: anchor.coordinate)
     }
     
     
