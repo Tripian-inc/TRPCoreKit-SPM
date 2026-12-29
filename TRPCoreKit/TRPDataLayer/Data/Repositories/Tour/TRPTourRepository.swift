@@ -23,9 +23,13 @@ final public class TRPTourRepository: TourRepository {
 
     public var remoteApi: TourRemoteApi
 
+    /// Backing store of `TRPActivityCatalogIdStorage`, filled from product lookups.
+    private let catalogIdDefaults: UserDefaults
 
-    public init(remoteApi: TourRemoteApi = TRPTourRemoteApi()) {
+    public init(remoteApi: TourRemoteApi = TRPTourRemoteApi(),
+                catalogIdDefaults: UserDefaults = .standard) {
         self.remoteApi = remoteApi
+        self.catalogIdDefaults = catalogIdDefaults
     }
 
 
@@ -117,9 +121,15 @@ final public class TRPTourRepository: TourRepository {
     public func lookupTourProduct(providerId: Int,
                                   productId: String,
                                   completion: @escaping (TourResultValue) -> Void) {
-        remoteApi.lookupTourProduct(providerId: providerId,
-                                    productId: productId,
-                                    completion: completion)
+        remoteApi.lookupTourProduct(providerId: providerId, productId: productId) { [catalogIdDefaults] result in
+            if case .success(let product) = result {
+                TRPActivityCatalogIdStorage.store(product,
+                                                  requestedCode: productId,
+                                                  providerId: providerId,
+                                                  defaults: catalogIdDefaults)
+            }
+            completion(result)
+        }
     }
 
     public func getTourScheduleAvailability(items: [String],

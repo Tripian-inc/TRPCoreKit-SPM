@@ -107,6 +107,9 @@ public class AddPlanTimeSelectionViewModel {
     /// Backing store of `TRPRemovedActivityExclusionStorage`; a re-added activity is dropped from it.
     internal var removedActivityExclusionDefaults: UserDefaults = .standard
 
+    /// Backing store of `TRPActivityCatalogIdStorage`, read when excluded ids are sent.
+    internal var catalogIdDefaults: UserDefaults = .standard
+
     // MARK: - Initialization
     public init(tour: TRPTourProduct,
                 planData: AddPlanData,
@@ -697,7 +700,9 @@ public class AddPlanTimeSelectionViewModel {
         profile.pets = 0
         profile.additionalData = activityItem
 
-        let excludedActivityIds = plannedActivityIds(on: selectedDate)
+        let excludedActivityIds = TRPActivityIdFormat.excludedIdsForRequest(plannedActivityIds(on: selectedDate)) {
+            TRPActivityCatalogIdStorage.typedCode(providerId: $0, productCode: $1, defaults: catalogIdDefaults)
+        }
         if !excludedActivityIds.isEmpty {
             profile.excludedActivityIds = excludedActivityIds
         }

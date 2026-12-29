@@ -43,18 +43,71 @@ internal enum TRPActivityIdFormat {
     /// the active prefix. Ids with any other number, or not shaped
     /// `{prefix}{productId}_{providerId}[_{cityId}]`, are returned untouched.
     static func replacingLegacyFallbackProvider(in storedId: String) -> String {
-        let provider = TRPCoreKit.shared.provider
-        guard storedId.hasPrefix(provider.activityIdPrefix) else { return storedId }
+        guard var parts = components(of: storedId), parts[1] == String(legacyFallbackProviderId) else { return storedId }
+        parts[1] = String(defaultProviderId)
+        return TRPCoreKit.shared.provider.activityIdPrefix + parts.joined(separator: "_")
+    }
 
-        var parts = storedId.dropFirst(provider.activityIdPrefix.count)
+    /// `id` with its product code replaced by the typed code `typedCode` returns for it
+    /// (`J_4695_7_141` → `J_4695¬TKT_7_141`). Ids that already carry a product type, belong to another
+    /// provider, are not shaped `{prefix}{productId}_{providerId}[_{cityId}]`, or have no typed code
+    /// are returned untouched.
+    static func replacingBareCode(in id: String, typedCode: (String) -> String?) -> String {
+        guard var parts = components(of: id),
+              parts[1] == String(defaultProviderId),
+              !parts[0].contains(productTypeSeparator),
+              let typed = typedCode(parts[0]) else { return id }
+        parts[0] = typed
+        return TRPCoreKit.shared.provider.activityIdPrefix + parts.joined(separator: "_")
+    }
+
+    /// `activityIds` in the form sent as `excludedActivityIds`: bare codes of the active provider take the
+    /// typed code `typedCode` returns for them, duplicates are dropped and the order is kept.
+    static func excludedIdsForRequest(_ activityIds: [String],
+                                      typedCode: (_ providerId: Int, _ productCode: String) -> String?) -> [String] {
+        let providerId = defaultProviderId
+        let typedIds = activityIds.map { id in
+            replacingBareCode(in: id) { typedCode(providerId, $0) }
+        }
+        return TRPRemovedActivityExclusion.union([], typedIds)
+    }
+
+    /// Typed product code (`218169¬CVT`) a catalogue product carries for `requestedCode`, read from its
+    /// `productId`, or from its `id` when that one has no type, without surrounding whitespace. Nil when
+    /// neither is typed or the typed code belongs to another product.
+    static func typedCode(for requestedCode: String, productId: String, id: String) -> String? {
+        let requested = requestedCode.trp_activityMatchKey()
+        guard !requested.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let typed = [productId, id].map(trimmedCode(of:)).first(where: hasProductType),
+              typed.trp_activityMatchKey() == requested else { return nil }
+        return typed
+    }
+
+    private static let productTypeSeparator = "¬"
+
+    private static func hasProductType(_ code: String) -> Bool {
+        guard let separator = code.range(of: productTypeSeparator) else { return false }
+        return !code[separator.upperBound...].isEmpty
+    }
+
+    private static func trimmedCode(of activityId: String) -> String {
+        return activityId.trimmingCharacters(in: .whitespacesAndNewlines)
+            .cleanedAsActivityId()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Product code, provider number and, when present, city number of an id in the active provider's
+    /// API form; nil for any other shape.
+    private static func components(of storedId: String) -> [String]? {
+        let prefix = TRPCoreKit.shared.provider.activityIdPrefix
+        guard storedId.hasPrefix(prefix) else { return nil }
+
+        let parts = storedId.dropFirst(prefix.count)
             .split(separator: "_", omittingEmptySubsequences: false)
             .map(String.init)
         guard (2...3).contains(parts.count),
               !parts[0].isEmpty,
-              parts[1] == String(legacyFallbackProviderId),
-              parts.dropFirst(2).allSatisfy({ Int($0) != nil }) else { return storedId }
-
-        parts[1] = String(defaultProviderId)
-        return provider.activityIdPrefix + parts.joined(separator: "_")
+              parts.dropFirst().allSatisfy({ Int($0) != nil }) else { return nil }
+        return parts
     }
 }

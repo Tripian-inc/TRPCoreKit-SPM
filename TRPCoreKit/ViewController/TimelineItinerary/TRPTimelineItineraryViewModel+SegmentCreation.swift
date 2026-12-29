@@ -29,6 +29,7 @@ extension TRPTimelineItineraryViewModel {
     /// Activity ids the engine must not suggest: booked/reserved activities anywhere in the trip,
     /// activity steps already planned on `date`, favourites the user removed from the timeline,
     /// and activities the user deleted from the timeline (`TRPRemovedActivityExclusionStorage`).
+    /// Bare codes carry their catalogue type when it is known (`TRPActivityCatalogIdStorage`).
     /// - Parameter date: "yyyy-MM-dd" or "yyyy-MM-dd HH:mm"; only the day part is compared.
     internal func collectExcludedActivityIds(for city: TRPCity, on date: String) -> [String] {
         guard let timeline = timeline else { return [] }
@@ -55,11 +56,11 @@ extension TRPTimelineItineraryViewModel {
             append(TRPActivityIdFormat.make(baseId, cityId: favouriteCityId ?? city.id))
         }
 
-        return TRPRemovedActivityExclusion.union(
-            ids,
-            TRPRemovedActivityExclusionStorage.excludedActivityIds(tripHash: timeline.tripHash,
-                                                                  defaults: removedActivityExclusionDefaults)
-        )
+        let removedIds = TRPRemovedActivityExclusionStorage.excludedActivityIds(tripHash: timeline.tripHash,
+                                                                                defaults: removedActivityExclusionDefaults)
+        return TRPActivityIdFormat.excludedIdsForRequest(ids + removedIds) {
+            TRPActivityCatalogIdStorage.typedCode(providerId: $0, productCode: $1, defaults: catalogIdDefaults)
+        }
     }
 
     /// Favourite activities of `city` to ask the engine for, in API form, minus the ones the user
