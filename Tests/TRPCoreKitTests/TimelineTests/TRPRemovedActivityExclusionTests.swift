@@ -25,7 +25,7 @@ struct TRPRemovedActivityExclusionTests {
         return step
     }
 
-    private func apiId(_ productId: String, providerId: Int = TRPRemovedActivityExclusion.fallbackProviderId, cityId: Int? = nil) -> String {
+    private func apiId(_ productId: String, providerId: Int = TRPActivityIdFormat.defaultProviderId, cityId: Int? = nil) -> String {
         TRPActivityIdFormat.make(productId, providerId: providerId, cityId: cityId)
     }
 
@@ -140,10 +140,10 @@ struct TRPRemovedActivityExclusionTests {
         #expect(TRPRemovedActivityExclusion.activityIds(removing: step, cityId: 42) == [apiId("4695", providerId: 7, cityId: 42)])
     }
 
-    @Test func removingActivityStepFallsBackToProviderFifteenAndCleansPrefixedProduct() {
+    @Test func removingActivityStepFallsBackToTheActiveProviderAndCleansPrefixedProduct() {
         let prefixed = apiId("4695", providerId: 15)
         let step = makeStep(productId: prefixed)
-        #expect(TRPRemovedActivityExclusion.activityIds(removing: step, cityId: nil) == [apiId("4695", providerId: 15)])
+        #expect(TRPRemovedActivityExclusion.activityIds(removing: step, cityId: nil) == [apiId("4695")])
     }
 
     @Test func removingNonActivityStepRecordsNothing() {
@@ -205,14 +205,14 @@ struct TRPRemovedActivityExclusionTests {
         #expect(TRPRemovedActivityExclusion.activityIds(removing: segment, plan: nil) == [apiId("4695", providerId: 7, cityId: 3)])
     }
 
-    @Test func removingReservedSegmentWithPlainIdFallsBackToProviderFifteen() {
+    @Test func removingReservedSegmentWithPlainIdFallsBackToTheActiveProvider() {
         let segment = makeReservedSegment(activityId: "4695", cityId: 3)
-        #expect(TRPRemovedActivityExclusion.activityIds(removing: segment, plan: nil) == [apiId("4695", providerId: 15, cityId: 3)])
+        #expect(TRPRemovedActivityExclusion.activityIds(removing: segment, plan: nil) == [apiId("4695", cityId: 3)])
     }
 
     @Test func removingReservedSegmentWithoutCityOmitsTheCitySuffix() {
         let segment = makeReservedSegment(activityId: "4695")
-        #expect(TRPRemovedActivityExclusion.activityIds(removing: segment, plan: nil) == [apiId("4695", providerId: 15)])
+        #expect(TRPRemovedActivityExclusion.activityIds(removing: segment, plan: nil) == [apiId("4695")])
     }
 
     @Test func removingReservedSegmentWithoutActivityIdRecordsNothing() {

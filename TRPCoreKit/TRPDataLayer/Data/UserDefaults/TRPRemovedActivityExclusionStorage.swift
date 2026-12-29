@@ -19,8 +19,10 @@ struct TRPRemovedActivityExclusionStorage {
         return keyPrefix + tripHash
     }
 
+    /// Stored ids with a legacy fallback provider replaced by the active one, without duplicates.
     static func excludedActivityIds(tripHash: String, defaults: UserDefaults = .standard) -> [String] {
-        return defaults.stringArray(forKey: key(for: tripHash)) ?? []
+        let stored = defaults.stringArray(forKey: key(for: tripHash)) ?? []
+        return TRPRemovedActivityExclusion.union([], stored.map(TRPActivityIdFormat.replacingLegacyFallbackProvider(in:)))
     }
 
     static func addExcludedActivityIds(_ activityIds: [String], tripHash: String, defaults: UserDefaults = .standard) {

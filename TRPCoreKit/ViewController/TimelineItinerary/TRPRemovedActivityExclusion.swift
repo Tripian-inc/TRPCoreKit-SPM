@@ -11,15 +11,13 @@ import Foundation
 /// Ids use the same API form as `plannedActivities()` feeding `collectExcludedActivityIds`.
 internal enum TRPRemovedActivityExclusion {
 
-    static let fallbackProviderId = 15
-
     /// Activity id recorded when the user removes `step`; empty for non-activity steps.
     static func activityIds(removing step: TRPTimelineStep, cityId: Int?) -> [String] {
         guard step.stepType == "activity",
               let productId = step.poi?.additionalData?.productId,
               !productId.isEmpty else { return [] }
         return [TRPActivityIdFormat.make(productId.cleanedAsActivityId(),
-                                         providerId: step.poi?.additionalData?.providerId ?? fallbackProviderId,
+                                         providerId: step.poi?.additionalData?.providerId ?? TRPActivityIdFormat.defaultProviderId,
                                          cityId: cityId)]
     }
 
@@ -35,7 +33,7 @@ internal enum TRPRemovedActivityExclusion {
         case .reservedActivity:
             guard let activityId = segment.additionalData?.activityId, !activityId.isEmpty else { return [] }
             return [TRPActivityIdFormat.make(activityId.cleanedAsActivityId(),
-                                             providerId: activityId.trp_parsedProviderId() ?? fallbackProviderId,
+                                             providerId: activityId.trp_parsedProviderId() ?? TRPActivityIdFormat.defaultProviderId,
                                              cityId: segment.city?.id)]
         case .bookedActivity, .manualPoi:
             return []

@@ -34,8 +34,8 @@ extension TRPTimelineItineraryViewModel {
     /// content) and itinerary activity steps. Consumers slice by `day` / `source` instead of
     /// re-walking the timeline.
     ///
-    /// Booking ids carry no reliable provider, so they report `15` (Civitatis) — what the exclude
-    /// payload has always sent. Recommendation ids use the step's own `providerId`.
+    /// Bookings report the active provider (`TRPActivityIdFormat.defaultProviderId`); recommendations
+    /// report the step's own `providerId`, or the active provider when the step has none.
     internal func plannedActivities() -> [TRPPlannedActivity] {
         guard let timeline = timeline else { return [] }
 
@@ -49,7 +49,7 @@ extension TRPTimelineItineraryViewModel {
 
             activities.append(TRPPlannedActivity(
                 productId: activityId.cleanedAsActivityId(),
-                providerId: 15,
+                providerId: TRPActivityIdFormat.defaultProviderId,
                 cityId: segment.city?.id,
                 day: dayPart(of: segment.additionalData?.startDatetime ?? segment.startDate),
                 source: .booking
@@ -64,7 +64,7 @@ extension TRPTimelineItineraryViewModel {
 
                 activities.append(TRPPlannedActivity(
                     productId: productId.cleanedAsActivityId(),
-                    providerId: step.poi?.additionalData?.providerId ?? 15,
+                    providerId: step.poi?.additionalData?.providerId ?? TRPActivityIdFormat.defaultProviderId,
                     cityId: plan.city?.id,
                     day: dayPart(of: step.startDateTimes),
                     source: .recommendation

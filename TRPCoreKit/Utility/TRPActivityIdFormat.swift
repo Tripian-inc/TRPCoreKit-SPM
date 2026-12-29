@@ -11,7 +11,11 @@ import Foundation
 /// and `String.trp_parsedProviderId()`, which take the same string apart.
 internal enum TRPActivityIdFormat {
 
+    /// Provider id for activities whose own provider is unknown: the active provider's.
     static var defaultProviderId: Int { TRPCoreKit.shared.provider.id }
+
+    /// Fixed provider number present in some stored ids; it does not identify the activity's own provider.
+    private static let legacyFallbackProviderId = TripianProvider.civitatis.id
 
     /// `{prefix}{productId}_{providerId}`, plus `_{cityId}` when known; prefix and default provider
     /// id come from the active `TRPCoreKit.shared.provider` (Civitatis `C_`/15, Nexus `J_`/7).
@@ -33,5 +37,24 @@ internal enum TRPActivityIdFormat {
             return activityId
         }
         return make(activityId, cityId: cityId)
+    }
+
+    /// `storedId` with `legacyFallbackProviderId` replaced by the active provider's number when it carries
+    /// the active prefix. Ids with any other number, or not shaped
+    /// `{prefix}{productId}_{providerId}[_{cityId}]`, are returned untouched.
+    static func replacingLegacyFallbackProvider(in storedId: String) -> String {
+        let provider = TRPCoreKit.shared.provider
+        guard storedId.hasPrefix(provider.activityIdPrefix) else { return storedId }
+
+        var parts = storedId.dropFirst(provider.activityIdPrefix.count)
+            .split(separator: "_", omittingEmptySubsequences: false)
+            .map(String.init)
+        guard (2...3).contains(parts.count),
+              !parts[0].isEmpty,
+              parts[1] == String(legacyFallbackProviderId),
+              parts.dropFirst(2).allSatisfy({ Int($0) != nil }) else { return storedId }
+
+        parts[1] = String(defaultProviderId)
+        return provider.activityIdPrefix + parts.joined(separator: "_")
     }
 }

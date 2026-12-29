@@ -6,10 +6,10 @@ import TRPRestKit
 /// The `anchors` list as it leaves the SDK: from the view model's writes, through the profile mapper, to the request body.
 final class SmartRecommendationAnchorRequestTests: XCTestCase {
 
-    /// Smart recommendation body captured from the app, without `anchors`.
+    /// Smart recommendation body in the shape the app sends, without `anchors`; excluded ids carry the active provider.
     private let capturedBody = """
     {"currency":"USD","distinctPlan":true,"activityFreeText":"guided tours, free tours,tickets",
-     "excludedActivityIds":["J_4695_15_141","J_8463_15_141"],"smartRecommendation":true,"pets":0,"children":0,
+     "excludedActivityIds":["J_4695_7_141","J_8463_7_141"],"smartRecommendation":true,"pets":0,"children":0,
      "doNotGenerate":0,"endDate":"2027-01-12 22:00","segmentType":"itinerary","adults":4,
      "startDate":"2027-01-12 09:00","title":"Recommendations","cityId":141,"available":true}
     """
@@ -169,7 +169,7 @@ final class SmartRecommendationAnchorRequestTests: XCTestCase {
         let sent = try smartBody(model(timeline([stored(item)])), planData())
 
         XCTAssertNil(sent["anchors"])
-        XCTAssertEqual(sent["excludedActivityIds"] as? [String], ["J_4695_15_141"])
+        XCTAssertEqual(sent["excludedActivityIds"] as? [String], ["J_4695_7_141"])
     }
 
     func testTheChosenTimeWindowDoesNotFilterAnchors() throws {
