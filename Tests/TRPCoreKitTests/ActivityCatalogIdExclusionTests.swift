@@ -197,12 +197,18 @@ final class ActivityCatalogIdExclusionTests: XCTestCase {
     private func model(_ segments: [TRPTimelineSegment], steps: [TRPTimelineStep] = []) -> TRPTimelineItineraryViewModel {
         let model = TRPTimelineItineraryViewModel(timeline: timeline(segments, steps: steps))
         model.removedActivityExclusionDefaults = defaults
-        model.catalogIdDefaults = defaults
         return model
     }
 
     private func excluded(_ model: TRPTimelineItineraryViewModel, cityId: Int = 141) -> [String] {
         model.collectExcludedActivityIds(for: AnchorFixtures.city(cityId), on: "2027-01-12")
+    }
+
+    /// The `excludedActivityIds` of the request body for what `model` collects.
+    private func sentExcluded(_ model: TRPTimelineItineraryViewModel, cityId: Int = 141) throws -> [String]? {
+        let profile = TRPCreateEditTimelineSegmentProfile(tripHash: F57.tripHash)
+        profile.excludedActivityIds = excluded(model, cityId: cityId)
+        return try TimelineBodyFixtures.segmentBody(profile, defaults: defaults)["excludedActivityIds"] as? [String]
     }
 
     private func storeRemoved(_ ids: [String]) {
@@ -435,26 +441,26 @@ final class ActivityCatalogIdExclusionTests: XCTestCase {
                        ["J_4695¬TKT_7_141", "J_2_7_141"])
     }
 
-    func testBookingsAreExcludedUnderTheirCatalogueTypes() {
+    func testBookingsAreExcludedUnderTheirCatalogueTypes() throws {
         learn("4695")
         learn("218169", "CVT")
 
         let viewModel = model([segment("4695"), segment("218169"), segment("555")])
 
-        XCTAssertEqual(excluded(viewModel), ["J_4695¬TKT_7_141", "J_218169¬CVT_7_141", "J_555_7_141"])
+        XCTAssertEqual(try sentExcluded(viewModel), ["J_4695¬TKT_7_141", "J_218169¬CVT_7_141", "J_555_7_141"])
     }
 
-    func testBookingsStayBareWithoutARecord() {
-        XCTAssertEqual(excluded(model([segment("4695"), segment("218169")])), ["J_4695_7_141", "J_218169_7_141"])
+    func testBookingsStayBareWithoutARecord() throws {
+        XCTAssertEqual(try sentExcluded(model([segment("4695"), segment("218169")])), ["J_4695_7_141", "J_218169_7_141"])
     }
 
-    func testABookingWithoutACityTakesTheTargetCityAndTheType() {
+    func testABookingWithoutACityTakesTheTargetCityAndTheType() throws {
         learn("4695")
 
-        XCTAssertEqual(excluded(model([segment("4695", cityId: nil)]), cityId: 77), ["J_4695¬TKT_7_77"])
+        XCTAssertEqual(try sentExcluded(model([segment("4695", cityId: nil)]), cityId: 77), ["J_4695¬TKT_7_77"])
     }
 
-    func testReservedIdsStoredBareTakeTheTypeAndTypedOnesKeepTheirs() {
+    func testReservedIdsStoredBareTakeTheTypeAndTypedOnesKeepTheirs() throws {
         learn("4695")
         learn("9148", "CVT")
 
@@ -462,10 +468,10 @@ final class ActivityCatalogIdExclusionTests: XCTestCase {
                                segment("J_9148¬TKT_7_141", type: .reservedActivity),
                                segment("8463¬TKT", type: .reservedActivity)])
 
-        XCTAssertEqual(excluded(viewModel), ["J_4695¬TKT_7_141", "J_9148¬TKT_7_141", "J_8463¬TKT_7_141"])
+        XCTAssertEqual(try sentExcluded(viewModel), ["J_4695¬TKT_7_141", "J_9148¬TKT_7_141", "J_8463¬TKT_7_141"])
     }
 
-    func testStepsFollowTheSameRule() {
+    func testStepsFollowTheSameRule() throws {
         learn("4695")
         learn("7482", "CVT")
         learn("8463")
@@ -473,58 +479,58 @@ final class ActivityCatalogIdExclusionTests: XCTestCase {
         let viewModel = model([], steps: [step(1, productId: "4695"), step(2, productId: "J_7482¬TKT_7_141"),
                                           step(3, productId: "8463", providerId: 4)])
 
-        XCTAssertEqual(excluded(viewModel), ["J_4695¬TKT_7_141", "J_7482¬TKT_7_141", "J_8463_4_141"])
+        XCTAssertEqual(try sentExcluded(viewModel), ["J_4695¬TKT_7_141", "J_7482¬TKT_7_141", "J_8463_4_141"])
     }
 
-    func testRemovedRecordsAreSentTypedAndStayAsTheyAreOnDisk() {
+    func testRemovedRecordsAreSentTypedAndStayAsTheyAreOnDisk() throws {
         learn("4695")
         learn("8463")
         learn("777", "GB13")
         let onDisk = ["J_4695_15_141", "J_8463_7_141", "J_555¬CVT_7_141", "J_777_15", "J_888_4_141"]
         storeRemoved(onDisk)
 
-        XCTAssertEqual(excluded(model([])), ["J_4695¬TKT_7_141", "J_8463¬TKT_7_141", "J_555¬CVT_7_141",
+        XCTAssertEqual(try sentExcluded(model([])), ["J_4695¬TKT_7_141", "J_8463¬TKT_7_141", "J_555¬CVT_7_141",
                                              "J_777¬GB13_7", "J_888_4_141"])
         XCTAssertEqual(removedOnDisk(), onDisk)
     }
 
-    func testARemovedBareRecordAndATypedBookingAreSentOnce() {
+    func testARemovedBareRecordAndATypedBookingAreSentOnce() throws {
         learn("4695")
         storeRemoved(["J_1_7_141", "J_4695_15_141"])
 
-        XCTAssertEqual(excluded(model([segment("4695¬TKT", type: .reservedActivity)])),
+        XCTAssertEqual(try sentExcluded(model([segment("4695¬TKT", type: .reservedActivity)])),
                        ["J_4695¬TKT_7_141", "J_1_7_141"])
     }
 
-    func testARemovedFavouriteTakesTheRecordedType() {
+    func testARemovedFavouriteTakesTheRecordedType() throws {
         let favouritesKey = "trp_favourite_excluded_\(F57.tripHash)"
         let favouritesBefore = UserDefaults.standard.stringArray(forKey: favouritesKey)
         defer { UserDefaults.standard.set(favouritesBefore, forKey: favouritesKey) }
         UserDefaults.standard.set(["4695"], forKey: favouritesKey)
 
-        XCTAssertEqual(excluded(model([])), ["J_4695_7_141"])
+        XCTAssertEqual(try sentExcluded(model([])), ["J_4695_7_141"])
 
         learn("4695")
 
-        XCTAssertEqual(excluded(model([])), ["J_4695¬TKT_7_141"])
+        XCTAssertEqual(try sentExcluded(model([])), ["J_4695¬TKT_7_141"])
         XCTAssertEqual(TRPFavouriteExclusionStorage.excludedActivityIds(tripHash: F57.tripHash), ["4695"])
     }
 
-    func testCivitatisOutputIgnoresANexusRecordOfTheSameCode() {
+    func testCivitatisOutputIgnoresANexusRecordOfTheSameCode() throws {
         learn("4695")
         learn("8463")
         TRPCoreKit.shared.provider = .civitatis
         storeRemoved(["C_8463_15_141"])
         let viewModel = model([segment("4695")], steps: [step(1, productId: "777")])
 
-        XCTAssertEqual(excluded(viewModel), ["C_4695_15_141", "C_777_15_141", "C_8463_15_141"])
+        XCTAssertEqual(try sentExcluded(viewModel), ["C_4695_15_141", "C_777_15_141", "C_8463_15_141"])
     }
 
-    func testGetYourGuideOutputIgnoresANexusRecordOfTheSameCode() {
+    func testGetYourGuideOutputIgnoresANexusRecordOfTheSameCode() throws {
         learn("4695")
         TRPCoreKit.shared.provider = .getYourGuide
 
-        XCTAssertEqual(excluded(model([segment("4695")])), ["G_4695_4_141"])
+        XCTAssertEqual(try sentExcluded(model([segment("4695")])), ["G_4695_4_141"])
     }
 
     func testTheOtherConsumersKeepTheBareCodes() {
@@ -575,7 +581,6 @@ final class ActivityCatalogIdExclusionTests: XCTestCase {
         earlier.city = AnchorFixtures.city()
         let viewModel = F57.makeViewModel(timeline(bookings + [earlier], steps: [step(1, productId: "7482¬TKT")]),
                                           repository: timelineRepository, defaultsSuite: suite)
-        viewModel.catalogIdDefaults = defaults
 
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = NSTimeZone.default
@@ -591,10 +596,7 @@ final class ActivityCatalogIdExclusionTests: XCTestCase {
         F57.spin { !timelineRepository.createdProfiles.isEmpty }
 
         let sent = try XCTUnwrap(timelineRepository.createdProfiles.first)
-        let settings = try XCTUnwrap(TimelineProfileMapper().makeTimelineSegmentSettings(editTimelineProfile: sent,
-                                                                                        tripHash: F57.tripHash))
-        let json = try JSONSerialization.data(withJSONObject: try XCTUnwrap(settings.getParameters()))
-        return try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        return try TimelineBodyFixtures.segmentBody(sent, defaults: defaults)
     }
 
     private func canonical(_ value: Any) throws -> String {
@@ -647,7 +649,6 @@ final class ActivityCatalogIdExclusionTests: XCTestCase {
         let viewModel = AddPlanTimeSelectionViewModel(tour: tour, planData: data, plannedActivityIdsByDay: dayIds)
         viewModel.currentDate = { Date(timeIntervalSince1970: 1_780_000_000) }
         viewModel.removedActivityExclusionDefaults = defaults
-        viewModel.catalogIdDefaults = defaults
         viewModel.selectTimeSlot(try XCTUnwrap(viewModel.getDisplayedTimeSlots().first))
 
         BodyCapturingURLProtocol.reset()
@@ -659,25 +660,39 @@ final class ActivityCatalogIdExclusionTests: XCTestCase {
         return try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
     }
 
+    /// The real repository builds its mapper on `.standard`, so the records for `codes` live there for the
+    /// duration of `body`, and the previous values come back afterwards.
+    private func withStandardRecords(_ records: [String: String?], _ body: () throws -> Void) rethrows {
+        let keys = records.keys.map { TRPActivityCatalogIdStorage.key(providerId: 7, productCode: $0) }
+        let previous = keys.map { ($0, UserDefaults.standard.string(forKey: $0)) }
+        defer { previous.forEach { UserDefaults.standard.set($0.1, forKey: $0.0) } }
+        for (code, typed) in records {
+            UserDefaults.standard.set(typed, forKey: TRPActivityCatalogIdStorage.key(providerId: 7, productCode: code))
+        }
+        try body()
+    }
+
     func testTheReservedAddBodyCarriesTheTypedIds() throws {
-        learn("4695")
-        learn("218169", "CVT")
         let dayIds = model([segment("4695"), segment("218169", type: .reservedActivity)],
                            steps: [step(1, productId: "4695¬TKT"), step(2, productId: "8463", providerId: 4)])
             .plannedActivityIdsByDay()
 
-        let body = try reservedAddBody(dayIds: dayIds)
+        try withStandardRecords(["4695": "4695¬TKT", "218169": "218169¬CVT"]) {
+            let body = try reservedAddBody(dayIds: dayIds)
 
-        XCTAssertEqual(body["excludedActivityIds"] as? [String],
-                       ["J_4695¬TKT_7_141", "J_218169¬CVT_7_141", "J_8463_4_141"])
-        XCTAssertEqual(body["segmentType"] as? String, "reserved_activity")
+            XCTAssertEqual(body["excludedActivityIds"] as? [String],
+                           ["J_4695¬TKT_7_141", "J_218169¬CVT_7_141", "J_8463_4_141"])
+            XCTAssertEqual(body["segmentType"] as? String, "reserved_activity")
+        }
     }
 
     func testTheReservedAddBodyStaysBareWithoutRecords() throws {
         let dayIds = model([segment("4695"), segment("8463")]).plannedActivityIdsByDay()
 
-        let body = try reservedAddBody(dayIds: dayIds)
+        try withStandardRecords(["4695": nil, "8463": nil]) {
+            let body = try reservedAddBody(dayIds: dayIds)
 
-        XCTAssertEqual(body["excludedActivityIds"] as? [String], ["J_4695_7_141", "J_8463_7_141"])
+            XCTAssertEqual(body["excludedActivityIds"] as? [String], ["J_4695_7_141", "J_8463_7_141"])
+        }
     }
 }

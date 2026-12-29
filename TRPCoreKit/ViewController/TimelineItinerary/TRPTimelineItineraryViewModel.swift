@@ -199,9 +199,6 @@ public class TRPTimelineItineraryViewModel {
     /// Backing store of `TRPRemovedActivityExclusionStorage` for this timeline.
     internal var removedActivityExclusionDefaults: UserDefaults = .standard
 
-    /// Backing store of `TRPActivityCatalogIdStorage`, read when excluded ids are sent.
-    internal var catalogIdDefaults: UserDefaults = .standard
-
     /// Set via `init(tripHash:)`; consumed once by `loadInitialTimelineIfNeeded()`.
     internal var pendingInitialTripHash: String?
 

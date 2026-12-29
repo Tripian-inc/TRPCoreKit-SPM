@@ -11,7 +11,17 @@ import TRPRestKit
 import TRPFoundationKit
 
 final class TimelineProfileMapper {
-    
+
+    private let typedActivityCode: (_ providerId: Int, _ productCode: String) -> String?
+
+    /// - Parameter typedActivityCode: Typed catalogue code (`4695¬TKT`) known for a provider's bare product
+    ///   code, nil when there is none; applied to the `excludedActivityIds` of every segment sent.
+    init(typedActivityCode: @escaping (_ providerId: Int, _ productCode: String) -> String? = {
+        TRPActivityCatalogIdStorage.typedCode(providerId: $0, productCode: $1)
+    }) {
+        self.typedActivityCode = typedActivityCode
+    }
+
     func map(_ restModel: TRPTimelineProfileModel?) -> TRPTimelineProfile? {
         
         guard let restModel else { return nil }
@@ -121,7 +131,9 @@ final class TimelineProfileMapper {
         restKitSegment.activityFreeText = _segment.activityFreeText
         restKitSegment.activityIds = _segment.activityIds
         restKitSegment.smartRecommendation = _segment.smartRecommendation
-        restKitSegment.excludedActivityIds = _segment.excludedActivityIds
+        restKitSegment.excludedActivityIds = _segment.excludedActivityIds.map {
+            TRPActivityIdFormat.excludedIdsForRequest($0, typedCode: typedActivityCode)
+        }
         restKitSegment.doNotGenerate = _segment.doNotGenerate
 
         // Currency from global SDK setting
